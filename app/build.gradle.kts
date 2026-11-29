@@ -23,5 +23,5 @@ kotlin {
 }
 
 dependencies {
-  implementation("com.google.ai.edge.litert:litert:1.4.0")
+  implementation("org.tensorflow:tensorflow-lite:2.16.1")
 }

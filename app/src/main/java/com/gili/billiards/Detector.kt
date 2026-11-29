@@ -1,6 +1,6 @@
 package com.gili.billiards
 import android.content.Context
-import com.google.ai.edge.litert.Interpreter
+import org.tensorflow.lite.Interpreter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.*
