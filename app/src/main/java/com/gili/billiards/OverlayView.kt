@@ -88,7 +88,7 @@ class OverlayView(c: Context) : View(c) {
       for ((k, s) in sc.shots.withIndex()) if (k != si) tag(cv, "${k + 1}", s.tx, s.ty - s.r * 2.2f, Color.argb(200, 255, 255, 255), 12 * dn)
       // شارة واحدة بجانب البيضاء: القوة + تصحيح التصويب (+ تحذير إن كانت البيضاء ستدخل جيباً)
       val dx = sel.gx - sel.cx; val dy = sel.gy - sel.cy
-      val l = max(1f, hypot(dx, dy)); val off = sel.r * 2.8f
+      val l = max(1f, hypot(dx, dy)); val off = sel.r * 4.6f
       val txt = "${sel.power}%" + (if (sel.bx.isNaN()) "" else " ↩") + (if (aimText.isNotEmpty()) "  $aimText" else "") + (if (sel.scratch) "  ⚠" else "")
       tp.textSize = 15f * dn
       val hw = tp.measureText(txt) / 2 + 8 * dn; val hh = tp.textSize / 2 + 4 * dn

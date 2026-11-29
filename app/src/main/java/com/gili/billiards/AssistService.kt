@@ -89,7 +89,7 @@ class AssistService : Service() {
       wm.addView(view, lp)
       panel = AimPanel(this, wm, { size() }, prefs) { k -> if (k < 0) next() else { scene.select(k); refreshViews() } }
       panel.scene = scene
-      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); val (t, c) = describe(); status(t, c) }, { toggleCalib() }, { startFix() }, { togglePanel() })
+      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); val (t, c) = describe(); status(t, c) }, { toggleCalib() }, { startFix() }, { togglePanel() }, { toggleMode() })
       bubble.show()
       applySettings()
       if (prefs.panelOn) panel.show()
@@ -315,11 +315,20 @@ class AssistService : Service() {
   }
 
   // ===== المعايرة =====
+  // 📌 ثابتة (الافتراضي) ⇄ 🔍 تلقائية؛ المعايرة اليدوية (🎯) تتفوق عليهما إن كانت فعّالة
+  private fun toggleMode() {
+    prefs.autoCal = !prefs.autoCal
+    val manual = prefs.calibStr != null
+    Toast.makeText(this, (if (prefs.autoCal) "المعايرة التلقائية 🔍" else "المعايرة الثابتة 📌") + (if (manual) " (المعايرة اليدوية ما زالت فعّالة — اضغط 🎯 لإلغائها)" else ""), Toast.LENGTH_LONG).show()
+    showTable = true; resetScene(); lastAnalysis = 0L
+    bubble.update()
+  }
+
   // تلقائية افتراضياً؛ 🎯 يبدأ معايرة يدوية، وضغطه ثانية (والمعايرة اليدوية فعّالة) يعيد التلقائية
   private fun toggleCalib() {
     if (prefs.calibStr != null) {
       prefs.calibStr = null
-      Toast.makeText(this, "عادت المعايرة التلقائية", Toast.LENGTH_SHORT).show()
+      Toast.makeText(this, if (prefs.autoCal) "عادت المعايرة التلقائية" else "عادت المعايرة الثابتة", Toast.LENGTH_SHORT).show()
       showTable = true; resetScene(); lastAnalysis = 0L
       bubble.update()
     } else startCalibration()
@@ -349,7 +358,7 @@ class AssistService : Service() {
     val t = p[13]; val b = p[15]; val l = p[16]; val r = p[18]
     if (t >= b || l >= r) { Toast.makeText(this, "لمسات الحواف غير منطقية، أعد المعايرة", Toast.LENGTH_LONG).show(); endCalibration(); return }
     prefs.calibStr = Calib(w, sh, p.copyOfRange(0, 12), l, t, r, b).encode()
-    Toast.makeText(this, "تمت المعايرة اليدوية ✅ (اضغط 🎯 للعودة للتلقائية)", Toast.LENGTH_LONG).show()
+    Toast.makeText(this, "تمت المعايرة اليدوية ✅ (اضغط 🎯 لإلغائها)", Toast.LENGTH_LONG).show()
     showTable = true
     endCalibration()
     bubble.update()

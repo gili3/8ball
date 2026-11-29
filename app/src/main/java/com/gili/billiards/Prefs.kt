@@ -29,12 +29,17 @@ class Prefs(c: Context) {
   var panelOn: Boolean
     get() = sp.getBoolean("pon", true)
     set(v) { sp.edit().putBoolean("pon", v).apply() }
+  // وضع المعايرة غير اليدوية: false = ثابتة (الافتراضي)، true = تلقائية من الصورة
+  var autoCal: Boolean
+    get() = sp.getBoolean("autocal", false)
+    set(v) { sp.edit().putBoolean("autocal", v).apply() }
   var calibStr: String?
     get() = sp.getString("calib", null)
     set(v) { sp.edit().putString("calib", v).apply() }
   // المعايرة صالحة فقط إن طابقت أبعاد الشاشة الحالية
   fun calib(w: Int, h: Int): Calib? {
-    val c = Calib.decode(calibStr) ?: return null
-    return if (abs(c.w - w) <= 2 && abs(c.h - h) <= 2) c else null
+    val c = Calib.decode(calibStr)
+    if (c != null && abs(c.w - w) <= 2 && abs(c.h - h) <= 2) return c
+    return if (autoCal) null else Calib.preset(w, h)   // يدوية > (ثابتة أو تلقائية حسب الاختيار)
   }
 }

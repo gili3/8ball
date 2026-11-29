@@ -29,7 +29,8 @@ class Bubble(
   private val onSettings: () -> Unit,
   private val onCalibrate: () -> Unit,
   private val onFix: () -> Unit,
-  private val onPanel: () -> Unit
+  private val onPanel: () -> Unit,
+  private val onMode: () -> Unit
 ) {
   companion object {
     const val GREEN = 0xFF2ECC71.toInt()
@@ -55,6 +56,8 @@ class Bubble(
   private val calibBtn = circle("🎯", OFF) { collapsePanel(); onCalibrate() }
   private val fixBtn = circle("🛠", OFF) { collapsePanel(); onFix() }
   private val panelBtn = circle("📐", OFF) { onPanel() }
+  // وضع المعايرة: 📌 ثابتة (الافتراضي) / 🔍 تلقائية
+  private val modeBtn = circle("📌", OFF) { collapsePanel(); onMode() }
   private val head = FrameLayout(ctx).apply {
     background = ring; elevation = dp(6).toFloat()
     addView(ImageView(ctx).apply { setImageResource(R.drawable.bubble_logo); scaleType = ImageView.ScaleType.FIT_XY },
@@ -67,7 +70,7 @@ class Bubble(
     addView(status)
     addView(LinearLayout(ctx).apply {
       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-      addView(solidBtn); addView(stripeBtn); addView(eightBtn); addView(panelBtn)
+      addView(solidBtn); addView(stripeBtn); addView(eightBtn); addView(panelBtn); addView(modeBtn)
     })
     addView(LinearLayout(ctx).apply {
       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
@@ -103,6 +106,8 @@ class Bubble(
     tint(eightBtn, if (prefs.group == 3) ON else OFF)
     tint(calibBtn, if (prefs.calibStr != null) ON else OFF)
     tint(panelBtn, if (prefs.panelOn) ON else OFF)
+    modeBtn.text = if (prefs.autoCal) "🔍" else "📌"
+    tint(modeBtn, if (prefs.autoCal) ON else OFF)
   }
 
   private fun savePos() { prefs.bx = lp.x + shift; prefs.by = lp.y }

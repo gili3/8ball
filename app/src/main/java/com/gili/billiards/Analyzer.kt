@@ -459,7 +459,7 @@ object Analyzer {
   private fun bright(f: Full, x: Float, y: Float): Boolean {
     val c = f.px(x.roundToInt(), y.roundToInt())
     val cr = (c shr 16) and 255; val cg = (c shr 8) and 255; val cb = c and 255
-    return min(cr, min(cg, cb)) > 150 && max(cr, max(cg, cb)) - min(cr, min(cg, cb)) < 80
+    return min(cr, min(cg, cb)) > 120 && max(cr, max(cg, cb)) - min(cr, min(cg, cb)) < 80   // خط الخصم أخفت (≈155) فنخفض العتبة
   }
 
   // طول الخط الأبيض الرفيع الخارج من الكرة البيضاء بزاوية معيّنة (0 إن لم يوجد)
