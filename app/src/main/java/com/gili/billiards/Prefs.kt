@@ -1,5 +1,6 @@
 package com.gili.billiards
 import android.content.Context
+import kotlin.math.abs
 
 // إعدادات محفوظة بين التشغيلات
 class Prefs(c: Context) {
@@ -21,4 +22,20 @@ class Prefs(c: Context) {
   var by: Int
     get() = sp.getInt("by", -1)
     set(v) { sp.edit().putInt("by", v).apply() }
+  // مجموعتك: 0 الكل، 1 مصمتة، 2 مخططة
+  var group: Int
+    get() = sp.getInt("group", 0).coerceIn(0, 2)
+    set(v) { sp.edit().putInt("group", v).apply() }
+  // حفظ لقطات + تصنيفات تلقائية لتدريب نموذج ذكاء صناعي
+  var collect: Boolean
+    get() = sp.getBoolean("collect", false)
+    set(v) { sp.edit().putBoolean("collect", v).apply() }
+  var calibStr: String?
+    get() = sp.getString("calib", null)
+    set(v) { sp.edit().putString("calib", v).apply() }
+  // المعايرة صالحة فقط إن طابقت أبعاد الشاشة الحالية
+  fun calib(w: Int, h: Int): Calib? {
+    val c = Calib.decode(calibStr) ?: return null
+    return if (abs(c.w - w) <= 2 && abs(c.h - h) <= 2) c else null
+  }
 }

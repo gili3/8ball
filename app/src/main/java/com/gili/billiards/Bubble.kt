@@ -26,7 +26,8 @@ class Bubble(
   private val onClose: () -> Unit,
   private val onMoved: () -> Unit,
   private val prefs: Prefs,
-  private val onSettings: () -> Unit
+  private val onSettings: () -> Unit,
+  private val onCalibrate: () -> Unit
 ) {
   companion object {
     const val GREEN = 0xFF2ECC71.toInt()
@@ -48,6 +49,9 @@ class Bubble(
   private val singleBtn = circle("", OFF) { prefs.single = !prefs.single; refresh(); onSettings() }
   private val thickBtn = circle("", OFF) { prefs.thick = (prefs.thick + 1) % 3; refresh(); onSettings() }
   private val hapticBtn = circle("", OFF) { prefs.haptic = !prefs.haptic; refresh(); onSettings() }
+  private val groupBtn = circle("", OFF) { prefs.group = (prefs.group + 1) % 3; refresh(); onSettings() }
+  private val calibBtn = circle("🎯", OFF) { collapsePanel(); onCalibrate() }
+  private val collectBtn = circle("💾", OFF) { prefs.collect = !prefs.collect; refresh(); onSettings() }
   private val head = FrameLayout(ctx).apply {
     background = ring; elevation = dp(6).toFloat()
     addView(ImageView(ctx).apply { setImageResource(R.drawable.bubble_logo); scaleType = ImageView.ScaleType.FIT_XY },
@@ -67,6 +71,10 @@ class Bubble(
     addView(LinearLayout(ctx).apply {
       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
       addView(singleBtn); addView(thickBtn); addView(hapticBtn)
+    })
+    addView(LinearLayout(ctx).apply {
+      orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+      addView(groupBtn); addView(calibBtn); addView(collectBtn)
     })
   }
   // LTR دائماً حتى لا ينقلب المكان في واجهة عربية
@@ -93,6 +101,9 @@ class Bubble(
     singleBtn.text = if (prefs.single) "×1" else "×5"; tint(singleBtn, if (prefs.single) ON else OFF)
     thickBtn.text = arrayOf("─", "━", "▬")[prefs.thick]
     hapticBtn.text = if (prefs.haptic) "📳" else "🔕"; tint(hapticBtn, if (prefs.haptic) ON else OFF)
+    groupBtn.text = arrayOf("🎱", "●", "◐")[prefs.group]; tint(groupBtn, if (prefs.group > 0) ON else OFF)
+    tint(calibBtn, if (prefs.calibStr != null) ON else OFF)
+    tint(collectBtn, if (prefs.collect) ON else OFF)
   }
 
   private fun savePos() { prefs.bx = lp.x + shift; prefs.by = lp.y }
@@ -162,6 +173,8 @@ class Bubble(
     if (shown) wm.updateViewLayout(root, lp)
     savePos()
   }
+
+  fun collapsePanel() { if (expanded) collapse() }
 
   fun show() { if (!shown) { place(lp.x, lp.y); wm.addView(root, lp); shown = true } }
   fun hide() { if (shown) { runCatching { wm.removeView(root) }; shown = false } }

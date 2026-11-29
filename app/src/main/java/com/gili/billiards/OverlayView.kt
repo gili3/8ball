@@ -10,6 +10,8 @@ class OverlayView(c: Context) : View(c) {
   var idx = 0
   var single = false   // وضع «ضربة واحدة»: أفضل ضربة فقط بخط أوضح
   var thick = 1        // 0 رفيع، 1 متوسط، 2 سميك
+  var aimText = ""     // تصحيح التصويب الحالي مقارنة بالضربة المقترحة
+  var aimCol = Color.WHITE
   private val dn = c.resources.displayMetrics.density
   private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
   private val f = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -53,5 +55,12 @@ class OverlayView(c: Context) : View(c) {
     cv.drawRoundRect(lx - hw, ly - hh, lx + hw, ly + hh, hh, hh, bg)
     tp.color = when { s.power < 45 -> Bubble.GREEN; s.power < 75 -> Bubble.AMBER; else -> 0xFFFF6B5B.toInt() }
     cv.drawText(txt, lx, ly + tp.textSize * 0.35f, tp)
+    if (aimText.isNotEmpty()) {
+      tp.textSize = 15f * dn
+      val aw = tp.measureText(aimText) / 2 + 8 * dn; val ah = tp.textSize / 2 + 4 * dn
+      val ay = (ly + hh + ah + 4 * dn).coerceAtMost(height - ah)
+      cv.drawRoundRect(lx - aw, ay - ah, lx + aw, ay + ah, ah, ah, bg)
+      tp.color = aimCol; cv.drawText(aimText, lx, ay + tp.textSize * 0.35f, tp)
+    }
   }
 }
