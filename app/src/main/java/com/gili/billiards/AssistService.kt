@@ -3,7 +3,6 @@ import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -16,8 +15,6 @@ import android.os.*
 import android.util.DisplayMetrics
 import android.view.*
 import android.widget.Toast
-import org.json.JSONArray
-import org.json.JSONObject
 import android.view.WindowManager.LayoutParams.*
 
 class AssistService : Service() {
@@ -50,10 +47,12 @@ class AssistService : Service() {
   private var calibrating = false
   private var calibView: CalibView? = null
   private var lastGroup = -1
-  private var lastModel: Boolean? = null
-  private val detector by lazy { Detector(this) }
-  private var lastSave = 0L
-  private var savedPts: FloatArray? = null
+  private val overrides = ArrayList<Ov>()   // تصحيحات يدوية لأنواع الكرات (تُمسح عند أي ضربة حقيقية)
+  private var fixing = false
+  private var fixView: FixView? = null
+  private var lastRes: Analysis? = null
+  private var showTable = true               // نُظهر الطاولة المكتشفة لثوانٍ بعد كل معايرة
+  private var note = ""                     // ملاحظة تُضاف للحالة (كرات غير مصنّفة)
   override fun onBind(i: Intent?): IBinder? = null
 
   private fun pi(a: String) = PendingIntent.getService(this, a.hashCode(), Intent(this, AssistService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE)
@@ -90,7 +89,7 @@ class AssistService : Service() {
         FLAG_NOT_TOUCHABLE or FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
       lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
       wm.addView(view, lp)
-      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); view.invalidate(); val (t, c) = describe(); status(t, c) }, { startCalibration() })
+      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); view.invalidate(); val (t, c) = describe(); status(t, c) }, { toggleCalib() }, { startFix() })
       bubble.show()
       setupDisplay()
       running = true
@@ -119,7 +118,8 @@ class AssistService : Service() {
     else { vd!!.resize(w, sh, dpi); vd!!.surface = nr.surface }
     old?.close()
     last = null; rawCur = -1; gen++; prevPts = null; shownPts = null
-    view.shots = emptyList(); view.invalidate()
+    view.shots = emptyList(); view.aimRes = null; view.invalidate()
+    overrides.clear(); lastRes = null; showTable = true
   }
 
   private fun status(t: String, color: Int) {
@@ -129,12 +129,6 @@ class AssistService : Service() {
   }
 
   private fun applySettings() {
-    view.single = prefs.single; view.thick = prefs.thick
-    if (prefs.single) view.idx = 0
-    if (prefs.useModel != lastModel) {   // تبديل النموذج يعيد التحليل
-      if (lastModel != null) { clearShots(); prevPts = null; lastAnalysis = 0L; view.aimText = "" }
-      lastModel = prefs.useModel
-    }
     if (prefs.group != lastGroup) {   // تغيير المجموعة يلغي الضربات الحالية ويعيد التحليل
       if (lastGroup != -1) { clearShots(); prevPts = null; lastAnalysis = 0L; view.aimText = "" }
       lastGroup = prefs.group
@@ -144,29 +138,18 @@ class AssistService : Service() {
   private fun describe(): Pair<String, Int> {
     val s = view.shots
     if (s.isEmpty()) return msg to Bubble.AMBER
-    val k = if (prefs.single) 0 else view.idx % s.size; val x = s[k]
-    val head = if (prefs.single) "أفضل ضربة" else "ضربة ${k + 1}/${s.size}"
-    return ("$head | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد")) to Bubble.GREEN
-  }
-
-  // اهتزاز قصير عند ظهور ضربة، فلا تحتاج أن تراقب الزر
-  @Suppress("DEPRECATION")
-  private fun buzz() {
-    if (!prefs.haptic) return
-    runCatching {
-      val v = if (Build.VERSION.SDK_INT >= 31) getSystemService(VibratorManager::class.java).defaultVibrator
-              else getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-      if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createOneShot(70, VibrationEffect.DEFAULT_AMPLITUDE)) else v.vibrate(70)
-    }
+    val k = view.idx % s.size; val x = s[k]
+    val head = "ضربة ${k + 1}/${s.size}"
+    return ("$head | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد") + (if (x.scratch) " | ⚠ البيضاء" else "") + note) to Bubble.GREEN
   }
 
   private fun next() {
-    if (view.shots.isEmpty() || prefs.single) return
+    if (view.shots.isEmpty()) return
     view.idx++; view.invalidate()
     val (t, c) = describe(); status(t, c)
   }
 
-  private fun clearShots() { view.shots = emptyList(); view.idx = 0; view.aimText = ""; view.invalidate(); shownPts = null; misses = 0 }
+  private fun clearShots() { view.shots = emptyList(); view.idx = 0; view.aimText = ""; view.aimRes = null; view.invalidate(); shownPts = null; misses = 0; note = "" }
 
   private fun togglePause() {
     paused = !paused
@@ -213,7 +196,7 @@ class AssistService : Service() {
       val img = reader?.acquireLatestImage()
       if (img != null) {
         try {
-          if (!paused && !calibrating) {
+          if (!paused && !calibrating && !fixing) {
             val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride
             val S = Analyzer.S; val gw = w / S; val gh = sh / S
             val arr = IntArray(gw * gh)
@@ -235,28 +218,34 @@ class AssistService : Service() {
           }
         } finally { img.close() }
       }
-      if (!paused && !calibrating && !busy && last != null && rawCur >= 0 && now - lastAnalysis > (if (shownPts != null) 400 else 700)) {
+      if (!paused && !calibrating && !fixing && !busy && last != null && rawCur >= 0 && now - lastAnalysis > (if (shownPts != null) 400 else 700)) {
         lastAnalysis = now; busy = true
         val a = last!!; val g = gen; val gw = lgw; val gh = lgh
         val r0 = bubble.screenRect(); val S = Analyzer.S
         val ex = Rect(r0.left / S - 1, r0.top / S - 1, r0.right / S + 2, r0.bottom / S + 2)
         val fi = rawCur; rawInUse = fi
         val fr = Full(raws[fi]!!, rawRs, rawPs, rawW, rawH, fi)
-        val cal = prefs.calib(w, sh); val grp = prefs.group; val um = prefs.useModel
+        val cal = prefs.calib(w, sh); val grp = prefs.group; val ovs = ArrayList(overrides)
         val hint = view.shots.firstOrNull()?.let { it.cx to it.cy }
         Thread {
-          val dets = if (um) try { detector.detect(fr) } catch (e: Throwable) { null } else null
-          val r: Analysis = try { Analyzer.analyze(a, gw, gh, ex, cal, grp, fr, hint, dets) } catch (e: Throwable) { Analysis(emptyList(), "تعذّر التحليل") }
-          h.post { rawInUse = -1; onResult(r, g, fr, cal) }
+          val r: Analysis = try { Analyzer.analyze(a, gw, gh, ex, cal, grp, fr, hint, ovs) } catch (e: Throwable) { Analysis(emptyList(), "تعذّر التحليل") }
+          h.post { rawInUse = -1; onResult(r, g) }
         }.start()
       }
     } catch (e: Throwable) { busy = false }
     h.postDelayed(::tick, 300)
   }
 
-  private fun onResult(r: Analysis, g: Int, fr: Full, cal: Calib?) {
+  private fun onResult(r: Analysis, g: Int) {
     busy = false
-    if (paused || g != gen || !running || calibrating) return
+    if (paused || g != gen || !running || calibrating || fixing) return
+    if (r.balls.isNotEmpty()) lastRes = r
+    val cu = r.calUsed
+    if (showTable && cu != null) {
+      showTable = false
+      view.table = cu; view.tableUntil = SystemClock.uptimeMillis() + 3500; view.invalidate()
+      h.postDelayed({ view.invalidate() }, 3600)
+    }
     updateAim(r)
     // الضربات معروضة: نُبقيها مقفولة حتى تتحرك الكرات التي قُفلت عليها فعلاً.
     // أثناء التصويب تتغير الصورة (عصا، خط، كرة شبحية) لكن الكرات الأصلية لا تتحرك.
@@ -267,7 +256,7 @@ class AssistService : Service() {
       if (!failed && gone == 0) { misses = 0; return }
       misses++
       // ضربة حقيقية: 3 كرات اختفت دفعة واحدة، أو كرة مفقودة في تحليلين متتاليين، أو فشل التحليل 4 مرات متتالية
-      if ((!failed && (gone >= 3 || misses >= 2)) || misses >= 4) { clearShots(); prevPts = null; status("جارٍ التحليل...", Bubble.AMBER) }
+      if ((!failed && (gone >= 3 || misses >= 2)) || misses >= 4) { clearShots(); overrides.clear(); prevPts = null; status("جارٍ التحليل...", Bubble.AMBER) }
       return
     }
     if (r.pts.isEmpty()) { clearShots(); prevPts = null; status(r.msg, Bubble.AMBER); return }
@@ -279,16 +268,18 @@ class AssistService : Service() {
       status("جارٍ التحليل...", Bubble.AMBER)
     } else if (shownPts?.let { same(it, r.pts, tol) } != true) {
       view.shots = r.shots; view.idx = 0; shownPts = r.pts; lockR = r.r; misses = 0; view.invalidate()
-      if (r.shots.isEmpty()) status(r.msg, Bubble.AMBER) else { buzz(); val (t, c) = describe(); status(t, c); maybeSave(fr, r, cal) }
+      note = if (r.unknown > 0) " | ⚠ ${r.unknown} كرة غير مصنّفة (🛠)" else ""
+      if (r.shots.isEmpty()) status(r.msg, Bubble.AMBER) else { val (t, c) = describe(); status(t, c) }
     }
   }
 
   // ===== تصحيح التصويب: الفرق بين زاوية خط اللعبة والضربة المقترحة =====
   private fun updateAim(r: Analysis) {
     val s = view.shots
+    view.aimRes = r.aimRes
     var txt = ""; var col = Bubble.GREEN
     if (s.isNotEmpty() && !r.aim.isNaN()) {
-      val x = s[(if (prefs.single) 0 else view.idx) % s.size]
+      val x = s[view.idx % s.size]
       val want = Math.atan2((x.gy - x.cy).toDouble(), (x.gx - x.cx).toDouble())
       var dd = Math.toDegrees(r.aim.toDouble() - want)
       while (dd > 180) dd -= 360
@@ -301,12 +292,22 @@ class AssistService : Service() {
         col = if (a < 1.5) Bubble.GREEN else Bubble.AMBER
       }
     }
-    if (txt != view.aimText) { view.aimText = txt; view.aimCol = col; view.invalidate() }
+    view.aimText = txt; view.aimCol = col; view.invalidate()
   }
 
   // ===== المعايرة =====
+  // تلقائية افتراضياً؛ 🎯 يبدأ معايرة يدوية، وضغطه ثانية (والمعايرة اليدوية فعّالة) يعيد التلقائية
+  private fun toggleCalib() {
+    if (prefs.calibStr != null) {
+      prefs.calibStr = null
+      Toast.makeText(this, "عادت المعايرة التلقائية", Toast.LENGTH_SHORT).show()
+      showTable = true; clearShots(); prevPts = null; lastAnalysis = 0L
+      bubble.update()
+    } else startCalibration()
+  }
+
   private fun startCalibration() {
-    if (calibView != null || !::wm.isInitialized) return
+    if (calibView != null || fixView != null || !::wm.isInitialized) return
     bubble.collapsePanel()
     clearShots(); prevPts = null; view.aimText = ""
     calibrating = true
@@ -329,62 +330,47 @@ class AssistService : Service() {
     val t = p[13]; val b = p[15]; val l = p[16]; val r = p[18]
     if (t >= b || l >= r) { Toast.makeText(this, "لمسات الحواف غير منطقية، أعد المعايرة", Toast.LENGTH_LONG).show(); endCalibration(); return }
     prefs.calibStr = Calib(w, sh, p.copyOfRange(0, 12), l, t, r, b).encode()
-    Toast.makeText(this, "تمت المعايرة ✅", Toast.LENGTH_SHORT).show()
+    Toast.makeText(this, "تمت المعايرة اليدوية ✅ (اضغط 🎯 للعودة للتلقائية)", Toast.LENGTH_LONG).show()
+    showTable = true
     endCalibration()
+    bubble.update()
     bubble.setStatus(msg, Bubble.AMBER)
     applySettings(); view.invalidate()
   }
 
-  // ===== جمع بيانات لتدريب نموذج ذكاء صناعي =====
-  private fun maybeSave(fr: Full, r: Analysis, cal: Calib?) {
-    if (!prefs.collect || r.balls.isEmpty()) return
-    val now = SystemClock.uptimeMillis()
-    if (now - lastSave < 2500) return
-    if (savedPts?.let { same(it, r.pts, r.r * 0.6f) } == true) return
-    lastSave = now; savedPts = r.pts
-    rawInUse = fr.idx; busy = true   // نحجز النسخة حتى ينتهي الحفظ
-    Thread {
-      saveSample(fr, r, cal)
-      h.post { rawInUse = -1; busy = false }
-    }.start()
+  // ===== التصحيح اليدوي لأنواع الكرات =====
+  private fun startFix() {
+    if (fixView != null || calibView != null || !::wm.isInitialized) return
+    val rs = lastRes
+    if (rs == null || rs.balls.isEmpty()) { Toast.makeText(this, "لا توجد كرات محلَّلة بعد — انتظر ثانية", Toast.LENGTH_SHORT).show(); return }
+    bubble.collapsePanel()
+    fixing = true
+    val fv = FixView(this, rs.balls, rs.r, { o -> finishFix(o, rs.r) }, { endFix() })
+    val lp = WindowManager.LayoutParams(-1, -1, TYPE_APPLICATION_OVERLAY,
+      FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
+    lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    wm.addView(fv, lp); fixView = fv
   }
 
-  // أندرويد 10+: مجلد التنزيلات/8ball-dataset عبر MediaStore (بلا أذونات). الأقدم: مجلد التطبيق
-  private fun openOut(name: String, mime: String): java.io.OutputStream? {
-    if (Build.VERSION.SDK_INT >= 29) {
-      val cv = android.content.ContentValues().apply {
-        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
-        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
-        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/8ball-dataset")
-      }
-      val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return null
-      return contentResolver.openOutputStream(uri)
-    }
-    val dir = java.io.File(getExternalFilesDir(null) ?: filesDir, "dataset"); dir.mkdirs()
-    return java.io.FileOutputStream(java.io.File(dir, name))
+  private fun endFix() {
+    fixView?.let { runCatching { wm.removeView(it) } }
+    fixView = null; fixing = false
+    lastAnalysis = 0L
   }
 
-  private fun saveSample(f: Full, r: Analysis, cal: Calib?) {
-    runCatching {
-      val name = System.currentTimeMillis().toString()
-      val bmp = Bitmap.createBitmap(f.rs / f.ps, f.h, Bitmap.Config.ARGB_8888)
-      bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(f.raw))
-      val crop = Bitmap.createBitmap(bmp, 0, 0, f.w, f.h)
-      openOut("$name.jpg", "image/jpeg")?.use { crop.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-      val names = arrayOf("unknown", "solid", "stripe", "eight", "cue")
-      val arr = JSONArray()
-      for (b in r.balls) arr.put(JSONObject().put("x", b.x.toDouble()).put("y", b.y.toDouble()).put("r", b.r.toDouble()).put("cls", names[b.type]))
-      val js = JSONObject().put("w", f.w).put("h", f.h).put("balls", arr)
-      if (cal != null) js.put("calib", cal.encode())
-      openOut("$name.json", "application/json")?.use { it.write(js.toString().toByteArray()) }
-      bmp.recycle(); crop.recycle()
-    }
+  private fun finishFix(n: List<Ov>, r: Float) {
+    for (o in n) overrides.removeAll { Math.hypot((it.x - o.x).toDouble(), (it.y - o.y).toDouble()) < 0.9 * r }
+    overrides.addAll(n)
+    endFix()
+    clearShots(); prevPts = null; shownPts = null; lastRes = null
+    status("جارٍ التحليل...", Bubble.AMBER)
   }
 
   override fun onDestroy() {
     running = false
     h.removeCallbacksAndMessages(null)
     calibView?.let { runCatching { wm.removeView(it) } }
+    fixView?.let { runCatching { wm.removeView(it) } }
     if (::bubble.isInitialized) bubble.hide()
     if (::view.isInitialized) runCatching { wm.removeView(view) }
     vd?.release(); reader?.close(); proj?.stop()

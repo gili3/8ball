@@ -7,8 +7,8 @@ android {
     applicationId = "com.gili.billiards"
     minSdk = 26
     targetSdk = 37
-    versionCode = 4
-    versionName = "4.0"
+    versionCode = 5
+    versionName = "5.0"
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -20,8 +20,4 @@ kotlin {
   compilerOptions {
     jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
   }
-}
-
-dependencies {
-  implementation("org.tensorflow:tensorflow-lite:2.16.1")
 }

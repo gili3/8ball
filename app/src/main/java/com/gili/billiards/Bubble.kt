@@ -27,7 +27,8 @@ class Bubble(
   private val onMoved: () -> Unit,
   private val prefs: Prefs,
   private val onSettings: () -> Unit,
-  private val onCalibrate: () -> Unit
+  private val onCalibrate: () -> Unit,
+  private val onFix: () -> Unit
 ) {
   companion object {
     const val GREEN = 0xFF2ECC71.toInt()
@@ -46,13 +47,12 @@ class Bubble(
     setPadding(dp(6), dp(4), dp(6), dp(4))
   }
   private val pauseBtn = circle("⏸", 0xFF3B7A57.toInt()) { onToggle() }
-  private val singleBtn = circle("", OFF) { prefs.single = !prefs.single; refresh(); onSettings() }
-  private val thickBtn = circle("", OFF) { prefs.thick = (prefs.thick + 1) % 3; refresh(); onSettings() }
-  private val hapticBtn = circle("", OFF) { prefs.haptic = !prefs.haptic; refresh(); onSettings() }
-  private val groupBtn = circle("", OFF) { prefs.group = (prefs.group + 1) % 3; refresh(); onSettings() }
+  // اختيار المجموعة يدوياً؛ الضغط على المحدّد مرة ثانية يعيد «الكل»
+  private val solidBtn = circle("●", OFF) { prefs.group = if (prefs.group == 1) 0 else 1; refresh(); onSettings() }
+  private val stripeBtn = circle("◐", OFF) { prefs.group = if (prefs.group == 2) 0 else 2; refresh(); onSettings() }
+  private val eightBtn = circle("8", OFF) { prefs.group = if (prefs.group == 3) 0 else 3; refresh(); onSettings() }
   private val calibBtn = circle("🎯", OFF) { collapsePanel(); onCalibrate() }
-  private val modelBtn = circle("🧠", OFF) { prefs.useModel = !prefs.useModel; refresh(); onSettings() }
-  private val collectBtn = circle("💾", OFF) { prefs.collect = !prefs.collect; refresh(); onSettings() }
+  private val fixBtn = circle("🛠", OFF) { collapsePanel(); onFix() }
   private val head = FrameLayout(ctx).apply {
     background = ring; elevation = dp(6).toFloat()
     addView(ImageView(ctx).apply { setImageResource(R.drawable.bubble_logo); scaleType = ImageView.ScaleType.FIT_XY },
@@ -65,17 +65,14 @@ class Bubble(
     addView(status)
     addView(LinearLayout(ctx).apply {
       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+      addView(solidBtn); addView(stripeBtn); addView(eightBtn)
+    })
+    addView(LinearLayout(ctx).apply {
+      orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
       addView(pauseBtn)
       addView(circle("⏭", 0xFF3B7A57.toInt()) { onNext() })
+      addView(fixBtn); addView(calibBtn)
       addView(circle("✕", 0xFFC0392B.toInt()) { onClose() })
-    })
-    addView(LinearLayout(ctx).apply {
-      orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-      addView(singleBtn); addView(thickBtn); addView(hapticBtn)
-    })
-    addView(LinearLayout(ctx).apply {
-      orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-      addView(groupBtn); addView(calibBtn); addView(collectBtn); addView(modelBtn)
     })
   }
   // LTR دائماً حتى لا ينقلب المكان في واجهة عربية
@@ -99,13 +96,10 @@ class Bubble(
 
   // يحدّث أشكال أزرار الإعدادات حسب القيم المحفوظة
   private fun refresh() {
-    singleBtn.text = if (prefs.single) "×1" else "×5"; tint(singleBtn, if (prefs.single) ON else OFF)
-    thickBtn.text = arrayOf("─", "━", "▬")[prefs.thick]
-    hapticBtn.text = if (prefs.haptic) "📳" else "🔕"; tint(hapticBtn, if (prefs.haptic) ON else OFF)
-    groupBtn.text = arrayOf("🎱", "●", "◐")[prefs.group]; tint(groupBtn, if (prefs.group > 0) ON else OFF)
+    tint(solidBtn, if (prefs.group == 1) ON else OFF)
+    tint(stripeBtn, if (prefs.group == 2) ON else OFF)
+    tint(eightBtn, if (prefs.group == 3) ON else OFF)
     tint(calibBtn, if (prefs.calibStr != null) ON else OFF)
-    tint(collectBtn, if (prefs.collect) ON else OFF)
-    tint(modelBtn, if (prefs.useModel) ON else OFF)
   }
 
   private fun savePos() { prefs.bx = lp.x + shift; prefs.by = lp.y }
@@ -175,6 +169,8 @@ class Bubble(
     if (shown) wm.updateViewLayout(root, lp)
     savePos()
   }
+
+  fun update() = refresh()
 
   fun collapsePanel() { if (expanded) collapse() }
 

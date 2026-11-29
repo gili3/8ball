@@ -4,13 +4,21 @@ import android.graphics.Rect
 import kotlin.math.*
 
 class Shot(val cx: Float, val cy: Float, val gx: Float, val gy: Float, val tx: Float, val ty: Float,
-           val px: Float, val py: Float, val r: Float, val cut: Float, val power: Int, val bx: Float, val by: Float)
-// pts = مواقع كل الكرات (x,y بالبكسل) لمعرفة هل استقرت الكرات
-// كرة على الشاشة (بكسلات حقيقية): النوع 0 مجهول، 1 مصمتة، 2 مخططة، 3 سوداء (8)، 4 بيضاء
+           val px: Float, val py: Float, val r: Float, val cut: Float, val power: Int, val bx: Float, val by: Float) {
+  var after: FloatArray = FloatArray(0)   // اتجاه الكرة البيضاء بعد الاصطدام (بلا دوران)
+  var scratch = false                      // هل يدخل مسار البيضاء بعد الاصطدام جيباً
+}
+// كرة على الشاشة (بكسلات حقيقية): النوع 0 مجهول، 1 مصمتة، 2 مخططة، 3 سوداء (8)، 4 بيضاء، 5 ليست كرة (تجاهل)
 class Ball(var x: Float, var y: Float, var r: Float, var type: Int, var sc: Float)
+// تصحيح يدوي من المستخدم: نوع كرة عند موضع معيّن، أو كرة أضافها يدوياً (added)
+class Ov(val x: Float, val y: Float, val type: Int, val added: Boolean)
+// تتبّع خط التصويب الذي قرأناه من اللعبة: المسار مع الارتدادات، الكرة الشبحية، مسار الكرة الهدف، واتجاه البيضاء بعد الاصطدام
+class AimRes(val path: FloatArray, val bounces: FloatArray, val gx: Float, val gy: Float, val r: Float,
+             val obj: FloatArray, val cue: FloatArray, val scratch: Boolean, val objPocket: Boolean)
 // aim = زاوية خط التصويب الذي تعرضه اللعبة (راديان) أو NaN إن لم يُوجد
 class Analysis(val shots: List<Shot>, val msg: String, val pts: FloatArray = FloatArray(0), val r: Float = 0f,
-               val balls: List<Ball> = emptyList(), val aim: Float = Float.NaN)
+               val balls: List<Ball> = emptyList(), val aim: Float = Float.NaN,
+               val aimRes: AimRes? = null, val unknown: Int = 0, val calUsed: Calib? = null)
 // نسخة بالدقة الكاملة من إطار الشاشة (RGBA)
 class Full(val raw: ByteArray, val rs: Int, val ps: Int, val w: Int, val h: Int, val idx: Int) {
   fun px(x: Int, y: Int): Int {
@@ -25,11 +33,7 @@ private class B(val cx: Float, val cy: Float, val sc: Float)
 
 object Analyzer {
   const val S = 4
-  private fun seg(x: Float, y: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
-    val dx = bx - ax; val dy = by - ay; val l = dx * dx + dy * dy
-    val t = if (l == 0f) 0f else (((x - ax) * dx + (y - ay) * dy) / l).coerceIn(0f, 1f)
-    return hypot(x - (ax + t * dx), y - (ay + t * dy))
-  }
+  private fun seg(x: Float, y: Float, ax: Float, ay: Float, bx: Float, by: Float): Float = Geo.seg(x, y, ax, ay, bx, by)
 
   // مكوّنات متصلة (4 اتجاهات) من الخلايا الصحيحة في mask
   private fun comps(m: BooleanArray, gw: Int, gh: Int, x0: Int, y0: Int, x1: Int, y1: Int): List<IntArray> {
@@ -53,10 +57,10 @@ object Analyzer {
   }
 
   // pix = شبكة بكسلات مصغّرة (كل S بكسل)، حجمها gw × gh
-  const val T_UNKNOWN = 0; const val T_SOLID = 1; const val T_STRIPE = 2; const val T_EIGHT = 3; const val T_CUE = 4
+  const val T_UNKNOWN = 0; const val T_SOLID = 1; const val T_STRIPE = 2; const val T_EIGHT = 3; const val T_CUE = 4; const val T_IGN = 5
 
-  fun analyze(pix: IntArray, gw: Int, gh: Int, ex: Rect? = null, cal: Calib? = null, group: Int = 0,
-              full: Full? = null, hint: Pair<Float, Float>? = null, det: List<Det>? = null): Analysis {
+  fun analyze(pix: IntArray, gw: Int, gh: Int, ex: Rect? = null, calIn: Calib? = null, group: Int = 0,
+              full: Full? = null, hint: Pair<Float, Float>? = null, ov: List<Ov> = emptyList()): Analysis {
     val n = gw * gh
     // 1) لون الطاولة: اللون السائد في وسط الشاشة (لأن الخلفية قد تكون الأكثر انتشاراً)
     val hv = FloatArray(3)
@@ -125,7 +129,9 @@ object Analyzer {
     val rm = rc.max(); val cm = cc.max()
     val ay0 = rc.indexOfFirst { it > rm * 0.5 }; val ay1 = rc.indexOfLast { it > rm * 0.5 }
     val ax0 = cc.indexOfFirst { it > cm * 0.5 }; val ax1 = cc.indexOfLast { it > cm * 0.5 }
-    // المعايرة (إن وُجدت) تتفوق على التخمين التلقائي
+    // المعايرة اليدوية (إن وُجدت) تتفوق على التلقائية؛ وإلا نعاير تلقائياً من حواف القماش والجيوب
+    val cal: Calib? = calIn ?: (if (full != null) autoCalib(full, felt, gw, gh, ax0, ay0, ax1, ay1) else null)
+    if (cal == null) return Analysis(emptyList(), "لم أجد الطاولة — افتح اللعبة (أو اضغط 🎯)")
     val y0 = if (cal != null) (cal.t / S).toInt().coerceIn(1, gh - 2) else ay0
     val y1 = if (cal != null) (cal.b / S).toInt().coerceIn(1, gh - 2) else ay1
     val x0 = if (cal != null) (cal.l / S).toInt().coerceIn(1, gw - 2) else ax0
@@ -218,32 +224,11 @@ object Analyzer {
     }
 
     // ===== من هنا كل شيء ببكسلات الشاشة الحقيقية =====
-    val bL = if (cal != null) cal.l else (x0 * S).toFloat()
-    val bT = if (cal != null) cal.t else (y0 * S).toFloat()
-    val bR = if (cal != null) cal.r else (x1 * S).toFloat()
-    val bB = if (cal != null) cal.b else (y1 * S).toFloat()
-    var r0 = d * S / 2f
+    val bL = cal.l; val bT = cal.t; val bR = cal.r; val bB = cal.b
+    val r0 = d * S / 2f
+    if (found.size < 2) return Analysis(emptyList(), "لم أجد كرات كافية")
     val balls = ArrayList<Ball>()
-    // نموذج الذكاء الصناعي: يعطي مواقع الكرات وأنواعها مباشرة. إن فشل نرجع للطريقة القديمة (ألوان)
-    var useModel = false
-    if (det != null) {
-      val nearR = 0.035f * (bR - bL)
-      val kept = det.filter { dt -> dt.x in bL..bR && dt.y in bT..bB && pockets.none { p -> hypot(dt.x - p.x, dt.y - p.y) < nearR } }
-      val cueD = kept.filter { it.cls == 0 }.maxByOrNull { it.conf }
-      for (dt in kept) {
-        if (dt.cls == 0 && dt !== cueD) continue
-        val t = when (dt.cls) { 0 -> T_CUE; 1 -> T_SOLID; 2 -> T_STRIPE; else -> T_EIGHT }
-        balls.add(Ball(dt.x, dt.y, dt.r, t, if (t == T_CUE) dt.conf else 0f))
-      }
-      if (balls.size >= 2 && cueD != null) {
-        useModel = true
-        val rs = balls.map { it.r }.sorted(); r0 = rs[rs.size / 2]
-      } else balls.clear()
-    }
-    if (!useModel) {
-      if (found.size < 2) return Analysis(emptyList(), "لم أجد كرات كافية")
-      for (b in found) balls.add(Ball(b.cx * S + S / 2f, b.cy * S + S / 2f, r0, T_UNKNOWN, b.sc))
-    }
+    for (b in found) balls.add(Ball(b.cx * S + S / 2f, b.cy * S + S / 2f, r0, T_UNKNOWN, b.sc))
     var r = r0
     if (full != null) {
       // 1) تحسين مركز الكرة وقطرها بدقة أقل من بكسل (ملاءمة دائرة على حافة الكرة)
@@ -253,35 +238,59 @@ object Analyzer {
         if (f != null) { b.x = f[0]; b.y = f[1]; rad.add(f[2]) }
       }
       if (rad.size >= 3) { rad.sort(); r = rad[rad.size / 2].coerceIn(0.85f * r0, 1.2f * r0) }
-      // 2) تصنيف الكرات (مصمتة/مخططة/سوداء/بيضاء)
-      for (b in balls) { b.r = r; if (!useModel) classify(full, b) }
+      // 2) تصنيف الكرات (مصمتة/مخططة/سوداء/بيضاء) من ألوانها
+      for (b in balls) { b.r = r; classify(full, b) }
     }
-    var cue = balls.maxByOrNull { it.sc }!!
-    if (hint != null && !useModel) {
-      val hb = balls.minByOrNull { hypot(it.x - hint.first, it.y - hint.second) }
-      if (hb != null && hypot(hb.x - hint.first, hb.y - hint.second) < r) cue = hb
+    // 3) التصحيحات اليدوية (🛠): نوع كرة، أو حذف قراءة خاطئة، أو إضافة كرة لم تُكتشف
+    for (o in ov) {
+      var nb: Ball? = null; var nd = Float.MAX_VALUE
+      for (b in balls) { val dd = hypot(b.x - o.x, b.y - o.y); if (dd < nd) { nd = dd; nb = b } }
+      if (nb != null && nd <= 0.9f * r) {
+        if (o.type == T_IGN) balls.remove(nb) else { nb.type = o.type; if (o.type == T_CUE) nb.sc = 10f }
+      } else if (o.added && o.type != T_IGN) {
+        var ax = o.x; var ay = o.y
+        if (full != null) { val f = refine(full, o.x, o.y, r, bL, bT, bR, bB); if (f != null) { ax = f[0]; ay = f[1] } }
+        if (ax >= bL && ax <= bR && ay >= bT && ay <= bB) balls.add(Ball(ax, ay, r, o.type, if (o.type == T_CUE) 10f else 0f))
+      }
     }
-    if (cue.sc < 0.25f) return Analysis(emptyList(), "لم أجد الكرة البيضاء")
+    if (balls.size < 2) return Analysis(emptyList(), "لم أجد كرات كافية")
+    val forced = balls.filter { it.type == T_CUE }.maxByOrNull { it.sc }
+    val cue: Ball = forced ?: run {
+      var c0 = balls.maxByOrNull { it.sc }!!
+      if (hint != null) {
+        val hb = balls.minByOrNull { hypot(it.x - hint.first, it.y - hint.second) }
+        if (hb != null && hypot(hb.x - hint.first, hb.y - hint.second) < r) c0 = hb
+      }
+      c0
+    }
+    if (forced == null && cue.sc < 0.25f) return Analysis(emptyList(), "لم أجد الكرة البيضاء")
+    for (b in balls) if (b !== cue && b.type == T_CUE) b.type = T_UNKNOWN
     cue.type = T_CUE
     val pts = FloatArray(balls.size * 2)
     for ((k, b) in balls.withIndex()) { pts[2 * k] = b.x; pts[2 * k + 1] = b.y }
     val cx = cue.x; val cy = cue.y
-    // 3) قراءة خط التصويب الذي ترسمه اللعبة
+    // 4) قراءة خط التصويب الذي ترسمه اللعبة
     val aim = if (full != null) readAim(full, cx, cy, r, bL, bT, bR, bB) else Float.NaN
-
-    // 4) الكرات المستهدفة حسب مجموعتك
     val others = balls.filter { it !== cue }
-    val mine = when (group) {
-      1 -> others.filter { it.type == T_SOLID }
-      2 -> others.filter { it.type == T_STRIPE }
-      else -> others.filter { it.type != T_EIGHT }
-    }
-    val eight = others.filter { it.type == T_EIGHT }
-    val targets = if (mine.isNotEmpty()) mine else if (group != 0 && eight.isNotEmpty()) eight else others
-
-    // 5) البحث عن الضربات (مباشرة + ارتداد من جدار)
+    val unk = others.count { it.type == T_UNKNOWN }
     val W = bR - bL
     val lx = bL + r; val hx = bR - r; val ly = bT + r; val hy = bB - r
+    val pkp = pockets.map { it.x to it.y }
+    val aimRes = if (aim.isNaN()) null else buildAim(aim.toDouble(), cue, others, lx, hx, ly, hy, r, pkp)
+
+    // 5) الكرات المستهدفة حسب اختيارك اليدوي للمجموعة
+    val targets = when (group) {
+      1 -> others.filter { it.type == T_SOLID }
+      2 -> others.filter { it.type == T_STRIPE }
+      3 -> others.filter { it.type == T_EIGHT }
+      else -> others.filter { it.type != T_EIGHT }
+    }
+    if (targets.isEmpty()) {
+      val what = when (group) { 1 -> "لا أرى كرات مصمتة"; 2 -> "لا أرى كرات مخططة"; 3 -> "لا أرى الكرة السوداء"; else -> "لا أرى كرات" }
+      return Analysis(emptyList(), "$what — صحّح بـ🛠 إن كان خطأ", pts, r, balls, aim, aimRes, unk, cal)
+    }
+
+    // 6) البحث عن الضربات (مباشرة + ارتداد من جدار)
     val out = ArrayList<Pair<Float, Shot>>()
     for (t in targets) {
       val tx = t.x; val ty = t.y
@@ -328,8 +337,136 @@ object Analyzer {
         }
       }
     }
-    val res = out.sortedByDescending { it.first }.take(5).map { it.second }
-    return Analysis(res, if (res.isEmpty()) "لا توجد ضربة واضحة" else "", pts, r, balls, aim)
+    // أفضل 3 اقتراحات
+    val res = out.sortedByDescending { it.first }.take(3).map { it.second }
+    // اتجاه الكرة البيضاء بعد الاصطدام (قاعدة المماس: بلا دوران، كتلتان متساويتان)
+    for (s in res) {
+      val nx0 = s.tx - s.gx; val ny0 = s.ty - s.gy; val nl = hypot(nx0, ny0)
+      val vx0 = s.gx - s.cx; val vy0 = s.gy - s.cy; val vl = hypot(vx0, vy0)
+      if (nl < 1e-3f || vl < 1e-3f) continue
+      val nx = nx0 / nl; val ny = ny0 / nl; val vx = vx0 / vl; val vy = vy0 / vl
+      val dot = vx * nx + vy * ny
+      val qx = vx - dot * nx; val qy = vy - dot * ny; val qm = hypot(qx, qy)
+      if (qm > 0.08f) {
+        val t0 = others.firstOrNull { hypot(it.x - s.tx, it.y - s.ty) < 0.5f }
+        val rr = Geo.trace(s.gx, s.gy, qx / qm, qy / qm, lx, hx, ly, hy, r, others, t0, pkp, 0)
+        s.after = Geo.arr(rr.pts); s.scratch = rr.pocket
+      }
+    }
+    return Analysis(res, if (res.isEmpty()) "لا توجد ضربة واضحة" else "", pts, r, balls, aim, aimRes, unk, cal)
+  }
+
+  // مسار خط التصويب الحالي: يمتدّ مع الارتدادات (حتى 3)، ويُظهر الكرة الهدف واتجاه البيضاء بعد الاصطدام
+  private fun buildAim(ang: Double, cue: Ball, others: List<Ball>, lx: Float, hx: Float, ly: Float, hy: Float,
+                       r: Float, pk: List<Pair<Float, Float>>): AimRes {
+    val ux = cos(ang).toFloat(); val uy = sin(ang).toFloat()
+    val rs = Geo.trace(cue.x, cue.y, ux, uy, lx, hx, ly, hy, r, others, null, pk, 3)
+    var obj = FloatArray(0); var cuep = FloatArray(0)
+    var scratch = rs.pocket; var objPocket = false
+    var gx = Float.NaN; var gy = Float.NaN
+    val h = rs.hit
+    if (h != null) {
+      gx = rs.gx; gy = rs.gy
+      val nx0 = h.x - gx; val ny0 = h.y - gy; val nl = hypot(nx0, ny0)
+      if (nl > 1e-3f) {
+        val nx = nx0 / nl; val ny = ny0 / nl
+        val ro = Geo.trace(h.x, h.y, nx, ny, lx, hx, ly, hy, r, others, h, pk, 1)
+        obj = Geo.arr(ro.pts); objPocket = ro.pocket
+        val dot = ux * nx + uy * ny
+        val qx = ux - dot * nx; val qy = uy - dot * ny; val qm = hypot(qx, qy)
+        if (qm > 0.08f) {
+          val rc = Geo.trace(gx, gy, qx / qm, qy / qm, lx, hx, ly, hy, r, others, h, pk, 0)
+          cuep = Geo.arr(rc.pts); scratch = rc.pocket
+        }
+      }
+    }
+    return AimRes(Geo.arr(rs.pts), Geo.arr(rs.bnc), gx, gy, r, obj, cuep, scratch, objPocket)
+  }
+
+  // ---------- معايرة تلقائية ----------
+  // حواف القماش بدقة بكسل: من داخل القماش نمشي للخارج على 16 خطاً حتى أول لون مختلف، ونأخذ الوسيط (يتجاهل الكرات).
+  // الجيوب: موضع هندسي مبدئي عند الزوايا ومنتصف الطول، ثم وسيط البكسلات السوداء القريبة منه.
+  private fun autoCalib(f: Full, felt: BooleanArray, gw: Int, gh: Int, ax0: Int, ay0: Int, ax1: Int, ay1: Int): Calib? {
+    if (ax0 < 0 || ay0 < 0 || ax1 - ax0 < 20 || ay1 - ay0 < 10) return null
+    val asp = (ax1 - ax0).toFloat() / (ay1 - ay0)
+    if (asp < 1.4f || asp > 2.7f) return null
+    val xa = ax0 + (ax1 - ax0) * 3 / 10; val xb = ax1 - (ax1 - ax0) * 3 / 10
+    val ya = ay0 + (ay1 - ay0) * 3 / 10; val yb = ay1 - (ay1 - ay0) * 3 / 10
+    val cr = ArrayList<Int>(); val cg = ArrayList<Int>(); val cb = ArrayList<Int>()
+    var gy = ya
+    while (gy <= yb) {
+      var gx = xa
+      while (gx <= xb) {
+        if (felt[gy * gw + gx]) {
+          val c = f.px(gx * S + S / 2, gy * S + S / 2)
+          cr.add((c shr 16) and 255); cg.add((c shr 8) and 255); cb.add(c and 255)
+        }
+        gx += 2
+      }
+      gy += 2
+    }
+    if (cr.size < 30) return null
+    cr.sort(); cg.sort(); cb.sort()
+    val fr = cr[cr.size / 2]; val fg = cg[cg.size / 2]; val fb = cb[cb.size / 2]
+    fun d2(c: Int, rr: Int, gg: Int, bb: Int): Int {
+      val dr = ((c shr 16) and 255) - rr; val dg = ((c shr 8) and 255) - gg; val db = (c and 255) - bb
+      return dr * dr + dg * dg + db * db
+    }
+    // horiz = حافة أفقية (علوية/سفلية): u = x والحركة على y؛ وإلا u = y والحركة على x
+    fun edge(horiz: Boolean, u: Int, start: Int, step: Int, maxK: Int): Float {
+      fun at(p: Int): Int = if (horiz) f.px(u, p) else f.px(p, u)
+      val ci = at(start)
+      if (d2(ci, fr, fg, fb) > 3000) return Float.NaN   // ليس قماشاً (كرة مثلاً) فنتجاهل هذا الخط
+      val ir = (ci shr 16) and 255; val ig = (ci shr 8) and 255; val ib = ci and 255
+      var last = start; var run = 0
+      for (k in 1..maxK) {
+        val p = start + step * k
+        if (d2(at(p), ir, ig, ib) > 2500) { run++; if (run >= 2) return last + step * 0.5f }
+        else { run = 0; last = p }
+      }
+      return Float.NaN
+    }
+    fun med(l: ArrayList<Float>): Float { l.sort(); return l[l.size / 2] }
+    val topV = ArrayList<Float>(); val botV = ArrayList<Float>(); val lefV = ArrayList<Float>(); val rigV = ArrayList<Float>()
+    val nn = 15
+    for (i in 0..nn) {
+      val u = xa * S + (xb - xa) * S * i / nn
+      val t = edge(true, u, ay0 * S + 2 * S, -1, 6 * S); if (!t.isNaN()) topV.add(t)
+      val b = edge(true, u, (ay1 + 1) * S - 1 - 2 * S, 1, 6 * S); if (!b.isNaN()) botV.add(b)
+      val v = ya * S + (yb - ya) * S * i / nn
+      val l = edge(false, v, ax0 * S + 2 * S, -1, 6 * S); if (!l.isNaN()) lefV.add(l)
+      val rr = edge(false, v, (ax1 + 1) * S - 1 - 2 * S, 1, 6 * S); if (!rr.isNaN()) rigV.add(rr)
+    }
+    val eT = if (topV.size >= 5) med(topV) else (ay0 * S).toFloat()
+    val eB = if (botV.size >= 5) med(botV) else ((ay1 + 1) * S).toFloat()
+    val eL = if (lefV.size >= 5) med(lefV) else (ax0 * S).toFloat()
+    val eR = if (rigV.size >= 5) med(rigV) else ((ax1 + 1) * S).toFloat()
+    if (eR - eL < 100f || eB - eT < 50f) return null
+    val rE = 0.015f * (eR - eL)   // نصف قطر الكرة التقريبي
+    val mx = (eL + eR) / 2f
+    val exs = floatArrayOf(eL, mx, eR, eL, mx, eR); val eys = floatArrayOf(eT, eT, eT, eB, eB, eB)
+    val dxs = floatArrayOf(-1f, 0f, 1f, -1f, 0f, 1f); val dys = floatArrayOf(-1f, -1f, -1f, 1f, 1f, 1f)
+    val pk = FloatArray(12)
+    for (k in 0 until 6) {
+      val prior = (if (k % 3 == 1) 0.9f else 0.8f) * rE
+      var qx = exs[k] + dxs[k] * prior; var qy = eys[k] + dys[k] * prior
+      val win = (3.2f * rE).toInt()
+      val xs = ArrayList<Int>(); val ys = ArrayList<Int>()
+      for (yy in (qy.toInt() - win)..(qy.toInt() + win)) for (xx in (qx.toInt() - win)..(qx.toInt() + win)) {
+        if (xx < 0 || yy < 0 || xx >= f.w || yy >= f.h) continue
+        // نتجاهل عمق الطاولة حتى لا تُحسب الكرة السوداء
+        if (xx > eL + 1.2f * rE && xx < eR - 1.2f * rE && yy > eT + 1.2f * rE && yy < eB - 1.2f * rE) continue
+        val c = f.px(xx, yy)
+        if (max((c shr 16) and 255, max((c shr 8) and 255, c and 255)) < 45) { xs.add(xx); ys.add(yy) }
+      }
+      if (xs.size >= 40) {
+        xs.sort(); ys.sort()
+        val cx2 = xs[xs.size / 2].toFloat(); val cy2 = ys[ys.size / 2].toFloat()
+        if (hypot(cx2 - qx, cy2 - qy) <= 2.5f * rE) { qx = cx2; qy = cy2 }
+      }
+      pk[2 * k] = qx; pk[2 * k + 1] = qy
+    }
+    return Calib(f.w, f.h, pk, eL, eT, eR, eB)
   }
 
   // ---------- ملاءمة دائرة (Kåsa) ----------
