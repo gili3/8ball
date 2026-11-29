@@ -50,6 +50,8 @@ class AssistService : Service() {
   private var calibrating = false
   private var calibView: CalibView? = null
   private var lastGroup = -1
+  private var lastModel: Boolean? = null
+  private val detector by lazy { Detector(this) }
   private var lastSave = 0L
   private var savedPts: FloatArray? = null
   override fun onBind(i: Intent?): IBinder? = null
@@ -129,6 +131,10 @@ class AssistService : Service() {
   private fun applySettings() {
     view.single = prefs.single; view.thick = prefs.thick
     if (prefs.single) view.idx = 0
+    if (prefs.useModel != lastModel) {   // تبديل النموذج يعيد التحليل
+      if (lastModel != null) { clearShots(); prevPts = null; lastAnalysis = 0L; view.aimText = "" }
+      lastModel = prefs.useModel
+    }
     if (prefs.group != lastGroup) {   // تغيير المجموعة يلغي الضربات الحالية ويعيد التحليل
       if (lastGroup != -1) { clearShots(); prevPts = null; lastAnalysis = 0L; view.aimText = "" }
       lastGroup = prefs.group
@@ -236,10 +242,11 @@ class AssistService : Service() {
         val ex = Rect(r0.left / S - 1, r0.top / S - 1, r0.right / S + 2, r0.bottom / S + 2)
         val fi = rawCur; rawInUse = fi
         val fr = Full(raws[fi]!!, rawRs, rawPs, rawW, rawH, fi)
-        val cal = prefs.calib(w, sh); val grp = prefs.group
+        val cal = prefs.calib(w, sh); val grp = prefs.group; val um = prefs.useModel
         val hint = view.shots.firstOrNull()?.let { it.cx to it.cy }
         Thread {
-          val r: Analysis = try { Analyzer.analyze(a, gw, gh, ex, cal, grp, fr, hint) } catch (e: Throwable) { Analysis(emptyList(), "تعذّر التحليل") }
+          val dets = if (um) try { detector.detect(fr) } catch (e: Throwable) { null } else null
+          val r: Analysis = try { Analyzer.analyze(a, gw, gh, ex, cal, grp, fr, hint, dets) } catch (e: Throwable) { Analysis(emptyList(), "تعذّر التحليل") }
           h.post { rawInUse = -1; onResult(r, g, fr, cal) }
         }.start()
       }

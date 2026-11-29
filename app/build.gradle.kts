@@ -21,3 +21,7 @@ kotlin {
     jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
   }
 }
+
+dependencies {
+  implementation("com.google.ai.edge.litert:litert:1.4.0")
+}

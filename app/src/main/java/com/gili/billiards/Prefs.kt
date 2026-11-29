@@ -30,6 +30,10 @@ class Prefs(c: Context) {
   var collect: Boolean
     get() = sp.getBoolean("collect", false)
     set(v) { sp.edit().putBoolean("collect", v).apply() }
+  // استخدام نموذج الذكاء الصناعي (best.tflite) لاكتشاف الكرات وتصنيفها
+  var useModel: Boolean
+    get() = sp.getBoolean("useModel", true)
+    set(v) { sp.edit().putBoolean("useModel", v).apply() }
   var calibStr: String?
     get() = sp.getString("calib", null)
     set(v) { sp.edit().putString("calib", v).apply() }

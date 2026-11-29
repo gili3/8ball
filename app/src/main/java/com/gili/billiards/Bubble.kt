@@ -51,6 +51,7 @@ class Bubble(
   private val hapticBtn = circle("", OFF) { prefs.haptic = !prefs.haptic; refresh(); onSettings() }
   private val groupBtn = circle("", OFF) { prefs.group = (prefs.group + 1) % 3; refresh(); onSettings() }
   private val calibBtn = circle("🎯", OFF) { collapsePanel(); onCalibrate() }
+  private val modelBtn = circle("🧠", OFF) { prefs.useModel = !prefs.useModel; refresh(); onSettings() }
   private val collectBtn = circle("💾", OFF) { prefs.collect = !prefs.collect; refresh(); onSettings() }
   private val head = FrameLayout(ctx).apply {
     background = ring; elevation = dp(6).toFloat()
@@ -74,7 +75,7 @@ class Bubble(
     })
     addView(LinearLayout(ctx).apply {
       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-      addView(groupBtn); addView(calibBtn); addView(collectBtn)
+      addView(groupBtn); addView(calibBtn); addView(collectBtn); addView(modelBtn)
     })
   }
   // LTR دائماً حتى لا ينقلب المكان في واجهة عربية
@@ -104,6 +105,7 @@ class Bubble(
     groupBtn.text = arrayOf("🎱", "●", "◐")[prefs.group]; tint(groupBtn, if (prefs.group > 0) ON else OFF)
     tint(calibBtn, if (prefs.calibStr != null) ON else OFF)
     tint(collectBtn, if (prefs.collect) ON else OFF)
+    tint(modelBtn, if (prefs.useModel) ON else OFF)
   }
 
   private fun savePos() { prefs.bx = lp.x + shift; prefs.by = lp.y }

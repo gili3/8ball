@@ -56,7 +56,7 @@ object Analyzer {
   const val T_UNKNOWN = 0; const val T_SOLID = 1; const val T_STRIPE = 2; const val T_EIGHT = 3; const val T_CUE = 4
 
   fun analyze(pix: IntArray, gw: Int, gh: Int, ex: Rect? = null, cal: Calib? = null, group: Int = 0,
-              full: Full? = null, hint: Pair<Float, Float>? = null): Analysis {
+              full: Full? = null, hint: Pair<Float, Float>? = null, det: List<Det>? = null): Analysis {
     val n = gw * gh
     // 1) لون الطاولة: اللون السائد في وسط الشاشة (لأن الخلفية قد تكون الأكثر انتشاراً)
     val hv = FloatArray(3)
@@ -216,16 +216,34 @@ object Analyzer {
       }
       found.add(B(bx, by, (white - 1.5f * col) / max(1, tt)))
     }
-    if (found.size < 2) return Analysis(emptyList(), "لم أجد كرات كافية")
 
     // ===== من هنا كل شيء ببكسلات الشاشة الحقيقية =====
     val bL = if (cal != null) cal.l else (x0 * S).toFloat()
     val bT = if (cal != null) cal.t else (y0 * S).toFloat()
     val bR = if (cal != null) cal.r else (x1 * S).toFloat()
     val bB = if (cal != null) cal.b else (y1 * S).toFloat()
-    val r0 = d * S / 2f
+    var r0 = d * S / 2f
     val balls = ArrayList<Ball>()
-    for (b in found) balls.add(Ball(b.cx * S + S / 2f, b.cy * S + S / 2f, r0, T_UNKNOWN, b.sc))
+    // نموذج الذكاء الصناعي: يعطي مواقع الكرات وأنواعها مباشرة. إن فشل نرجع للطريقة القديمة (ألوان)
+    var useModel = false
+    if (det != null) {
+      val nearR = 0.035f * (bR - bL)
+      val kept = det.filter { dt -> dt.x in bL..bR && dt.y in bT..bB && pockets.none { p -> hypot(dt.x - p.x, dt.y - p.y) < nearR } }
+      val cueD = kept.filter { it.cls == 0 }.maxByOrNull { it.conf }
+      for (dt in kept) {
+        if (dt.cls == 0 && dt !== cueD) continue
+        val t = when (dt.cls) { 0 -> T_CUE; 1 -> T_SOLID; 2 -> T_STRIPE; else -> T_EIGHT }
+        balls.add(Ball(dt.x, dt.y, dt.r, t, if (t == T_CUE) dt.conf else 0f))
+      }
+      if (balls.size >= 2 && cueD != null) {
+        useModel = true
+        val rs = balls.map { it.r }.sorted(); r0 = rs[rs.size / 2]
+      } else balls.clear()
+    }
+    if (!useModel) {
+      if (found.size < 2) return Analysis(emptyList(), "لم أجد كرات كافية")
+      for (b in found) balls.add(Ball(b.cx * S + S / 2f, b.cy * S + S / 2f, r0, T_UNKNOWN, b.sc))
+    }
     var r = r0
     if (full != null) {
       // 1) تحسين مركز الكرة وقطرها بدقة أقل من بكسل (ملاءمة دائرة على حافة الكرة)
@@ -236,10 +254,10 @@ object Analyzer {
       }
       if (rad.size >= 3) { rad.sort(); r = rad[rad.size / 2].coerceIn(0.85f * r0, 1.2f * r0) }
       // 2) تصنيف الكرات (مصمتة/مخططة/سوداء/بيضاء)
-      for (b in balls) { b.r = r; classify(full, b) }
+      for (b in balls) { b.r = r; if (!useModel) classify(full, b) }
     }
     var cue = balls.maxByOrNull { it.sc }!!
-    if (hint != null) {
+    if (hint != null && !useModel) {
       val hb = balls.minByOrNull { hypot(it.x - hint.first, it.y - hint.second) }
       if (hb != null && hypot(hb.x - hint.first, hb.y - hint.second) < r) cue = hb
     }
@@ -293,13 +311,13 @@ object Analyzer {
           if (gx < lx || gx > hx || gy < ly || gy > hy) continue
           val vl = hypot(gx - cx, gy - cy); if (vl < 1f) continue
           val cos = ((gx - cx) * ux + (gy - cy) * uy) / vl
-          if (cos < 0.35f) continue
+          if (cos < 0.5f) continue
           var ok = true
           for (o in balls) {
             if (o === cue || o === t) continue
-            val hit = seg(o.x, o.y, cx, cy, gx, gy) < 1.9f * r ||
-              (if (wl == 0) seg(o.x, o.y, tx, ty, ppx, ppy) < 1.9f * r
-               else seg(o.x, o.y, tx, ty, bx, by) < 1.9f * r || seg(o.x, o.y, bx, by, ppx, ppy) < 1.9f * r)
+            val hit = seg(o.x, o.y, cx, cy, gx, gy) < 2.0f * r ||
+              (if (wl == 0) seg(o.x, o.y, tx, ty, ppx, ppy) < 2.0f * r
+               else seg(o.x, o.y, tx, ty, bx, by) < 2.0f * r || seg(o.x, o.y, bx, by, ppx, ppy) < 2.0f * r)
             if (hit) { ok = false; break }
           }
           if (!ok) continue
