@@ -34,12 +34,11 @@ class AssistService : Service() {
   private var busy = false; private var gen = 0
   private var paused = false
   private var lastAnalysis = 0L
-  private var prevPts: FloatArray? = null
-  private var shownPts: FloatArray? = null
   private var msg = "جارٍ التحليل..."
   private val prefs by lazy { Prefs(this) }
-  private var misses = 0      // عدد التحليلات المتتالية التي فُقدت فيها كرة من الكرات المقفولة
-  private var lockR = 0f      // نصف قطر الكرة وقت قفل الضربات
+  private val scene = Scene()                 // المشهد الدائم: لا يُمسح عند تحريك الكرات، يتحدّث تدريجياً فقط
+  private lateinit var panel: AimPanel
+  private var failStreak = 0                  // تحليلات فاشلة متتالية (لا نمسح المشهد إلا بعد غياب طويل جداً)
   // نسختان من الإطار بالدقة الكاملة (واحدة يقرؤها التحليل والأخرى يكتبها المؤقت)
   private val raws = arrayOfNulls<ByteArray>(2)
   private var rawCur = -1; private var rawInUse = -1
@@ -47,10 +46,9 @@ class AssistService : Service() {
   private var calibrating = false
   private var calibView: CalibView? = null
   private var lastGroup = -1
-  private val overrides = ArrayList<Ov>()   // تصحيحات يدوية لأنواع الكرات (تُمسح عند أي ضربة حقيقية)
+  private val overrides = ArrayList<Ov>()   // تصحيحات يدوية لأنواع الكرات (تُمسح عند ضربة حقيقية)
   private var fixing = false
   private var fixView: FixView? = null
-  private var lastRes: Analysis? = null
   private var showTable = true               // نُظهر الطاولة المكتشفة لثوانٍ بعد كل معايرة
   private var note = ""                     // ملاحظة تُضاف للحالة (كرات غير مصنّفة)
   override fun onBind(i: Intent?): IBinder? = null
@@ -84,13 +82,17 @@ class AssistService : Service() {
       }, h)
       wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
       view = OverlayView(this)
-      applySettings()
+      view.scene = scene
       val lp = WindowManager.LayoutParams(-1, -1, TYPE_APPLICATION_OVERLAY,
         FLAG_NOT_TOUCHABLE or FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
       lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
       wm.addView(view, lp)
-      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); view.invalidate(); val (t, c) = describe(); status(t, c) }, { toggleCalib() }, { startFix() })
+      panel = AimPanel(this, wm, { size() }, prefs) { k -> if (k < 0) next() else { scene.select(k); refreshViews() } }
+      panel.scene = scene
+      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); val (t, c) = describe(); status(t, c) }, { toggleCalib() }, { startFix() }, { togglePanel() })
       bubble.show()
+      applySettings()
+      if (prefs.panelOn) panel.show()
       setupDisplay()
       running = true
       status(msg, Bubble.AMBER)
@@ -117,73 +119,77 @@ class AssistService : Service() {
     if (vd == null) vd = proj!!.createVirtualDisplay("v", w, sh, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, nr.surface, null, null)
     else { vd!!.resize(w, sh, dpi); vd!!.surface = nr.surface }
     old?.close()
-    last = null; rawCur = -1; gen++; prevPts = null; shownPts = null
-    view.shots = emptyList(); view.aimRes = null; view.invalidate()
-    overrides.clear(); lastRes = null; showTable = true
+    last = null; rawCur = -1; gen++
+    // تغيّر اتجاه الشاشة يغيّر كل الإحداثيات، فهنا فقط نعيد ضبط المشهد
+    scene.clearAll(); overrides.clear(); showTable = true; failStreak = 0
+    if (::panel.isInitialized) panel.clamp()
+    refreshViews()
   }
 
+  private var lastStatus = ""; private var lastStatusCol = 0
   private fun status(t: String, color: Int) {
+    if (t == lastStatus && color == lastStatusCol) return   // لا نُرسل إشعاراً كل 0.4 ثانية لنفس النص
+    lastStatus = t; lastStatusCol = color
     msg = t
     if (::bubble.isInitialized) bubble.setStatus(t, color)
     if (::nm.isInitialized) nm.notify(1, nb.setContentText(t).build())
   }
 
+  // تغيير المجموعة يعيد حساب الضربات من المشهد الحالي فوراً — بلا مسح ولا انتظار تحليل جديد
   private fun applySettings() {
-    if (prefs.group != lastGroup) {   // تغيير المجموعة يلغي الضربات الحالية ويعيد التحليل
-      if (lastGroup != -1) { clearShots(); prevPts = null; lastAnalysis = 0L; view.aimText = "" }
+    if (prefs.group != lastGroup) {
       lastGroup = prefs.group
+      scene.group = prefs.group
+      if (scene.has()) { scene.selKey = -1; Planner.replan(scene, SystemClock.uptimeMillis()); updateAim() }
+      refreshViews()
     }
   }
 
   private fun describe(): Pair<String, Int> {
-    val s = view.shots
+    val s = scene.shots
     if (s.isEmpty()) return msg to Bubble.AMBER
-    val k = view.idx % s.size; val x = s[k]
+    val k = scene.selIndex(); val x = s[k]
     val head = "ضربة ${k + 1}/${s.size}"
     return ("$head | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد") + (if (x.scratch) " | ⚠ البيضاء" else "") + note) to Bubble.GREEN
   }
 
+  private fun refreshViews() {
+    view.scene = scene; view.aimText = panelAimText; view.aimCol = panelAimCol; view.invalidate()
+    if (::panel.isInitialized) { panel.aimText = panelAimText; panel.aimCol = panelAimCol; panel.refresh() }
+  }
+
+  private var panelAimText = ""; private var panelAimCol = Color.WHITE
+
   private fun next() {
-    if (view.shots.isEmpty()) return
-    view.idx++; view.invalidate()
+    if (scene.shots.isEmpty()) return
+    scene.selectNext()
+    Planner.refreshAim(scene, SystemClock.uptimeMillis()); updateAim()
     val (t, c) = describe(); status(t, c)
   }
 
-  private fun clearShots() { view.shots = emptyList(); view.idx = 0; view.aimText = ""; view.aimRes = null; view.invalidate(); shownPts = null; misses = 0; note = "" }
+  private fun togglePanel() {
+    prefs.panelOn = !prefs.panelOn
+    if (prefs.panelOn) panel.show() else panel.hide()
+    bubble.update()
+  }
+
+  // نمسح المشهد فقط عند: إيقاف مؤقت، معايرة جديدة، تدوير الشاشة، أو غياب اللعبة طويلاً
+  private fun resetScene(text: String? = null) {
+    scene.clearAll(); panelAimText = ""; note = ""; failStreak = 0
+    if (text != null) { scene.status = text; status(text, Bubble.AMBER) }
+    refreshViews()
+  }
 
   private fun togglePause() {
     paused = !paused
     bubble.setPaused(paused)
     if (paused) {
-      clearShots(); prevPts = null; last = null; rawCur = -1
+      resetScene("متوقف مؤقتاً"); last = null; rawCur = -1
       status("متوقف مؤقتاً", Bubble.GRAY)
     } else {
-      lastAnalysis = 0L; prevPts = null; shownPts = null
+      lastAnalysis = 0L
       status("جارٍ التحليل...", Bubble.AMBER)
     }
-  }
-
-  // نفس الكرات تقريباً في نفس الأماكن؟ (يعني الكرات مستقرة)
-  private fun same(a: FloatArray, b: FloatArray, tol: Float): Boolean {
-    if (a.size != b.size) return false
-    for (i in 0 until a.size / 2) {
-      var ok = false
-      for (j in 0 until b.size / 2) if (Math.hypot((a[2 * i] - b[2 * j]).toDouble(), (a[2 * i + 1] - b[2 * j + 1]).toDouble()) <= tol) { ok = true; break }
-      if (!ok) return false
-    }
-    return true
-  }
-
-  // كم كرة من base لم تعد موجودة في now؟ الكرات الجديدة في now
-  // (الكرة الشبحية، رأس العصا، خط التصويب) لا تُحسب، فتحريك العصا لا يمسح الضربات
-  private fun missing(base: FloatArray, now: FloatArray, tol: Float): Int {
-    var m = 0
-    for (i in 0 until base.size / 2) {
-      var ok = false
-      for (j in 0 until now.size / 2) if (Math.hypot((base[2 * i] - now[2 * j]).toDouble(), (base[2 * i + 1] - now[2 * j + 1]).toDouble()) <= tol) { ok = true; break }
-      if (!ok) m++
-    }
-    return m
   }
 
   // اللعبة ترسم باستمرار (مؤقت اللاعب مثلاً) فلا ننتظر «سكون الشاشة»:
@@ -218,17 +224,21 @@ class AssistService : Service() {
           }
         } finally { img.close() }
       }
-      if (!paused && !calibrating && !fixing && !busy && last != null && rawCur >= 0 && now - lastAnalysis > (if (shownPts != null) 400 else 700)) {
+      if (!paused && !calibrating && !fixing && !busy && last != null && rawCur >= 0 && now - lastAnalysis > (if (scene.has()) 400 else 700)) {
         lastAnalysis = now; busy = true
         val a = last!!; val g = gen; val gw = lgw; val gh = lgh
-        val r0 = bubble.screenRect(); val S = Analyzer.S
-        val ex = Rect(r0.left / S - 1, r0.top / S - 1, r0.right / S + 2, r0.bottom / S + 2)
+        val S = Analyzer.S
+        // نتجاهل الزر العائم ونافذة التصويب حتى لا تُحسبا ككرات
+        val ex = ArrayList<Rect>()
+        val r0 = bubble.screenRect(); ex.add(Rect(r0.left / S - 1, r0.top / S - 1, r0.right / S + 2, r0.bottom / S + 2))
+        if (panel.isShown()) { val r1 = panel.rect(); ex.add(Rect(r1.left / S - 1, r1.top / S - 1, r1.right / S + 2, r1.bottom / S + 2)) }
         val fi = rawCur; rawInUse = fi
         val fr = Full(raws[fi]!!, rawRs, rawPs, rawW, rawH, fi)
         val cal = prefs.calib(w, sh); val grp = prefs.group; val ovs = ArrayList(overrides)
-        val hint = view.shots.firstOrNull()?.let { it.cx to it.cy }
+        val hint = scene.cue()?.let { it.x to it.y }
+        val ah = if (scene.aimIsLive) scene.aimAngle else Float.NaN
         Thread {
-          val r: Analysis = try { Analyzer.analyze(a, gw, gh, ex, cal, grp, fr, hint, ovs) } catch (e: Throwable) { Analysis(emptyList(), "تعذّر التحليل") }
+          val r: Analysis = try { Analyzer.analyze(a, gw, gh, ex, cal, grp, fr, hint, ovs, ah) } catch (e: Throwable) { Analysis("تعذّر التحليل") }
           h.post { rawInUse = -1; onResult(r, g) }
         }.start()
       }
@@ -236,52 +246,60 @@ class AssistService : Service() {
     h.postDelayed(::tick, 300)
   }
 
+  // ===== التحديث الذكي =====
+  // نتيجة التحليل تُدمج في المشهد الدائم: الكرات الساكنة لا تُمَس، والمتحرّكة فقط تُحدَّث، ثم يُعاد التخطيط هندسياً
+  // (سريع، بلا معالجة صور). فشل التحليل أو اختفاء خط اللعبة لحظياً لا يمسح شيئاً.
   private fun onResult(r: Analysis, g: Int) {
     busy = false
     if (paused || g != gen || !running || calibrating || fixing) return
-    if (r.balls.isNotEmpty()) lastRes = r
+    val now = SystemClock.uptimeMillis()
     val cu = r.calUsed
-    if (showTable && cu != null) {
-      showTable = false
-      view.table = cu; view.tableUntil = SystemClock.uptimeMillis() + 3500; view.invalidate()
-      h.postDelayed({ view.invalidate() }, 3600)
-    }
-    updateAim(r)
-    // الضربات معروضة: نُبقيها مقفولة حتى تتحرك الكرات التي قُفلت عليها فعلاً.
-    // أثناء التصويب تتغير الصورة (عصا، خط، كرة شبحية) لكن الكرات الأصلية لا تتحرك.
-    val base = shownPts
-    if (base != null && view.shots.isNotEmpty()) {
-      val failed = r.pts.isEmpty()
-      val gone = if (failed) 0 else missing(base, r.pts, (if (r.r > 0f) r.r else lockR) * 0.8f)
-      if (!failed && gone == 0) { misses = 0; return }
-      misses++
-      // ضربة حقيقية: 3 كرات اختفت دفعة واحدة، أو كرة مفقودة في تحليلين متتاليين، أو فشل التحليل 4 مرات متتالية
-      if ((!failed && (gone >= 3 || misses >= 2)) || misses >= 4) { clearShots(); overrides.clear(); prevPts = null; status("جارٍ التحليل...", Bubble.AMBER) }
+    if (r.pts.isEmpty() || r.r <= 0f || cu == null) {
+      failStreak++
+      scene.status = r.msg
+      if (!scene.has()) status(r.msg, Bubble.AMBER)
+      // اللعبة غابت فعلاً (حوالي 16 ثانية): لا نترك خطوطاً معلّقة فوق تطبيقات أخرى
+      if (failStreak >= 40 && scene.has()) resetScene(r.msg)
+      else refreshViews()
       return
     }
-    if (r.pts.isEmpty()) { clearShots(); prevPts = null; status(r.msg, Bubble.AMBER); return }
-    val tol = r.r * 0.4f
-    val stable = prevPts?.let { same(it, r.pts, tol) } ?: false
-    prevPts = r.pts
-    if (!stable) {
-      if (view.shots.isNotEmpty()) clearShots()
-      status("جارٍ التحليل...", Bubble.AMBER)
-    } else if (shownPts?.let { same(it, r.pts, tol) } != true) {
-      view.shots = r.shots; view.idx = 0; shownPts = r.pts; lockR = r.r; misses = 0; view.invalidate()
-      note = if (r.unknown > 0) " | ⚠ ${r.unknown} كرة غير مصنّفة (🛠)" else ""
-      if (r.shots.isEmpty()) status(r.msg, Bubble.AMBER) else { val (t, c) = describe(); status(t, c) }
+    failStreak = 0
+    if (showTable) {
+      showTable = false
+      view.table = cu; view.tableUntil = now + 3500; view.invalidate()
+      h.postDelayed({ view.invalidate() }, 3600)
     }
+    val v0 = scene.version
+    scene.setTable(cu, r.pk, r.r)
+    scene.merge(r.balls, r.cue, r.r, true)
+    // ضربة حقيقية (كرتان أو أكثر تحرّكتا دفعة واحدة): تصحيحات 🛠 القديمة لم تعد صالحة
+    if (scene.moved >= 2 && overrides.isNotEmpty()) overrides.clear()
+    scene.unknown = r.unknown
+    scene.lastUpdate = now
+    // خط اتجاه البيضاء: الحي من اللعبة، وإلا نحتفظ بآخر زاوية 2.5 ثانية، وإلا يُرسم الاتجاه المقترح — لا يغيب أبداً
+    if (!r.aim.isNaN()) { scene.aimAngle = r.aim; scene.aimAt = now; scene.aimIsLive = true }
+    else if (!scene.aimAngle.isNaN() && now - scene.aimAt > 2500) { scene.aimAngle = Float.NaN; scene.aimIsLive = false }
+    if (scene.version != v0) {
+      Planner.replan(scene, now)
+      note = if (scene.unknown > 0) " | ⚠ ${scene.unknown} كرة غير مصنّفة (🛠)" else ""
+      if (scene.shots.isEmpty()) {
+        scene.status = if (r.msg.isNotEmpty()) r.msg else "لا توجد ضربة واضحة"
+        status(scene.status, Bubble.AMBER)
+      } else { val (t, c) = describe(); status(t, c) }
+    } else {
+      Planner.refreshAim(scene, now)
+    }
+    updateAim()
+    if (scene.shots.isNotEmpty() && scene.version == v0) { val (t, c) = describe(); status(t, c) }
   }
 
   // ===== تصحيح التصويب: الفرق بين زاوية خط اللعبة والضربة المقترحة =====
-  private fun updateAim(r: Analysis) {
-    val s = view.shots
-    view.aimRes = r.aimRes
+  private fun updateAim() {
+    val s = scene.selShot(); val cue = scene.cue()
     var txt = ""; var col = Bubble.GREEN
-    if (s.isNotEmpty() && !r.aim.isNaN()) {
-      val x = s[view.idx % s.size]
-      val want = Math.atan2((x.gy - x.cy).toDouble(), (x.gx - x.cx).toDouble())
-      var dd = Math.toDegrees(r.aim.toDouble() - want)
+    if (s != null && cue != null && !scene.aimAngle.isNaN()) {
+      val want = Math.atan2((s.gy - cue.y).toDouble(), (s.gx - cue.x).toDouble())
+      var dd = Math.toDegrees(scene.aimAngle.toDouble() - want)
       while (dd > 180) dd -= 360
       while (dd < -180) dd += 360
       val a = Math.abs(dd)
@@ -292,7 +310,8 @@ class AssistService : Service() {
         col = if (a < 1.5) Bubble.GREEN else Bubble.AMBER
       }
     }
-    view.aimText = txt; view.aimCol = col; view.invalidate()
+    panelAimText = txt; panelAimCol = col
+    refreshViews()
   }
 
   // ===== المعايرة =====
@@ -301,7 +320,7 @@ class AssistService : Service() {
     if (prefs.calibStr != null) {
       prefs.calibStr = null
       Toast.makeText(this, "عادت المعايرة التلقائية", Toast.LENGTH_SHORT).show()
-      showTable = true; clearShots(); prevPts = null; lastAnalysis = 0L
+      showTable = true; resetScene(); lastAnalysis = 0L
       bubble.update()
     } else startCalibration()
   }
@@ -309,7 +328,7 @@ class AssistService : Service() {
   private fun startCalibration() {
     if (calibView != null || fixView != null || !::wm.isInitialized) return
     bubble.collapsePanel()
-    clearShots(); prevPts = null; view.aimText = ""
+    resetScene()
     calibrating = true
     val cv = CalibView(this, { p -> finishCalibration(p) }, { endCalibration() })
     val lp = WindowManager.LayoutParams(-1, -1, TYPE_APPLICATION_OVERLAY,
@@ -321,7 +340,7 @@ class AssistService : Service() {
   private fun endCalibration() {
     calibView?.let { runCatching { wm.removeView(it) } }
     calibView = null; calibrating = false
-    lastAnalysis = 0L; prevPts = null; shownPts = null
+    lastAnalysis = 0L
     status("جارٍ التحليل...", Bubble.AMBER)
   }
 
@@ -335,17 +354,18 @@ class AssistService : Service() {
     endCalibration()
     bubble.update()
     bubble.setStatus(msg, Bubble.AMBER)
-    applySettings(); view.invalidate()
+    refreshViews()
   }
 
   // ===== التصحيح اليدوي لأنواع الكرات =====
   private fun startFix() {
     if (fixView != null || calibView != null || !::wm.isInitialized) return
-    val rs = lastRes
-    if (rs == null || rs.balls.isEmpty()) { Toast.makeText(this, "لا توجد كرات محلَّلة بعد — انتظر ثانية", Toast.LENGTH_SHORT).show(); return }
+    val fb = Planner.balls(scene)
+    if (fb.isEmpty() || scene.r <= 0f) { Toast.makeText(this, "لا توجد كرات محلَّلة بعد — انتظر ثانية", Toast.LENGTH_SHORT).show(); return }
+    val fr = scene.r
     bubble.collapsePanel()
     fixing = true
-    val fv = FixView(this, rs.balls, rs.r, { o -> finishFix(o, rs.r) }, { endFix() })
+    val fv = FixView(this, fb, fr, { o -> finishFix(o, fr) }, { endFix() })
     val lp = WindowManager.LayoutParams(-1, -1, TYPE_APPLICATION_OVERLAY,
       FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
     lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -362,7 +382,8 @@ class AssistService : Service() {
     for (o in n) overrides.removeAll { Math.hypot((it.x - o.x).toDouble(), (it.y - o.y).toDouble()) < 0.9 * r }
     overrides.addAll(n)
     endFix()
-    clearShots(); prevPts = null; shownPts = null; lastRes = null
+    // المشهد يبقى ظاهراً؛ التحليل التالي يطبّق التصحيح فيتحدّث نوع الكرة المعنيّة فقط
+    lastAnalysis = 0L
     status("جارٍ التحليل...", Bubble.AMBER)
   }
 
@@ -372,6 +393,7 @@ class AssistService : Service() {
     calibView?.let { runCatching { wm.removeView(it) } }
     fixView?.let { runCatching { wm.removeView(it) } }
     if (::bubble.isInitialized) bubble.hide()
+    if (::panel.isInitialized) panel.hide()
     if (::view.isInitialized) runCatching { wm.removeView(view) }
     vd?.release(); reader?.close(); proj?.stop()
     super.onDestroy()

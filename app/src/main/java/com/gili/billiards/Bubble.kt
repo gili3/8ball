@@ -28,7 +28,8 @@ class Bubble(
   private val prefs: Prefs,
   private val onSettings: () -> Unit,
   private val onCalibrate: () -> Unit,
-  private val onFix: () -> Unit
+  private val onFix: () -> Unit,
+  private val onPanel: () -> Unit
 ) {
   companion object {
     const val GREEN = 0xFF2ECC71.toInt()
@@ -53,6 +54,7 @@ class Bubble(
   private val eightBtn = circle("8", OFF) { prefs.group = if (prefs.group == 3) 0 else 3; refresh(); onSettings() }
   private val calibBtn = circle("🎯", OFF) { collapsePanel(); onCalibrate() }
   private val fixBtn = circle("🛠", OFF) { collapsePanel(); onFix() }
+  private val panelBtn = circle("📐", OFF) { onPanel() }
   private val head = FrameLayout(ctx).apply {
     background = ring; elevation = dp(6).toFloat()
     addView(ImageView(ctx).apply { setImageResource(R.drawable.bubble_logo); scaleType = ImageView.ScaleType.FIT_XY },
@@ -65,7 +67,7 @@ class Bubble(
     addView(status)
     addView(LinearLayout(ctx).apply {
       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-      addView(solidBtn); addView(stripeBtn); addView(eightBtn)
+      addView(solidBtn); addView(stripeBtn); addView(eightBtn); addView(panelBtn)
     })
     addView(LinearLayout(ctx).apply {
       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
@@ -100,6 +102,7 @@ class Bubble(
     tint(stripeBtn, if (prefs.group == 2) ON else OFF)
     tint(eightBtn, if (prefs.group == 3) ON else OFF)
     tint(calibBtn, if (prefs.calibStr != null) ON else OFF)
+    tint(panelBtn, if (prefs.panelOn) ON else OFF)
   }
 
   private fun savePos() { prefs.bx = lp.x + shift; prefs.by = lp.y }

@@ -6,13 +6,14 @@ import android.view.View
 import kotlin.math.hypot
 import kotlin.math.max
 
+// طبقة الرسم فوق اللعبة — تقرأ من المشهد الدائم (Scene) مباشرة، فلا تُمسح عند تحريك الكرات.
+// خطان فقط: (1) سماوي: اتجاه التصويب مع الارتدادات، دائماً ظاهر  (2) أخضر: الكرة الهدف ← الجيب (مباشر، أو بارتداد إن لم يوجد مباشر)
+// + دائرة بيضاء للكرة الشبحية المثالية.
 class OverlayView(c: Context) : View(c) {
-  var shots: List<Shot> = emptyList()
-  var idx = 0
-  var aimText = ""     // تصحيح التصويب الحالي مقارنة بالضربة المقترحة
+  var scene: Scene? = null
+  var aimText = ""
   var aimCol = Color.WHITE
-  var aimRes: AimRes? = null   // خط التصويب الحالي ممتداً مع الارتدادات
-  var table: Calib? = null     // الطاولة المكتشفة تُرسم ثوانيَ قليلة للتحقق
+  var table: Calib? = null
   var tableUntil = 0L
   private val dn = c.resources.displayMetrics.density
   private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
@@ -21,20 +22,20 @@ class OverlayView(c: Context) : View(c) {
   private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.argb(190, 0, 0, 0) }
   private val path = Path()
   private val magenta = 0xFFFF40FF.toInt()
-  private val blue = 0xFF40C4FF.toInt()
   private val orange = 0xFFFFA726.toInt()
 
   private fun ln(cv: Canvas, x1: Float, y1: Float, x2: Float, y2: Float, col: Int, w: Float) {
     p.color = col; p.strokeWidth = w; cv.drawLine(x1, y1, x2, y2, p)
   }
-  private fun ring(cv: Canvas, x: Float, y: Float, r: Float, col: Int, w: Float) {
-    p.color = col; p.strokeWidth = w; cv.drawCircle(x, y, r, p)
-  }
-  private fun poly(cv: Canvas, a: FloatArray, col: Int, w: Float, dashed: Boolean) {
+  private fun poly(cv: Canvas, a: FloatArray, col: Int, w: Float, dashed: Boolean, maxLen: Float = Float.MAX_VALUE) {
     if (a.size < 4) return
     path.reset(); path.moveTo(a[0], a[1])
-    var i = 2
-    while (i + 1 < a.size) { path.lineTo(a[i], a[i + 1]); i += 2 }
+    var i = 2; var used = 0f
+    while (i + 1 < a.size) {
+      val sx = a[i - 2]; val sy = a[i - 1]; val sl = hypot(a[i] - sx, a[i + 1] - sy)
+      if (used + sl > maxLen) { val k = (maxLen - used) / max(sl, 1e-3f); path.lineTo(sx + (a[i] - sx) * k, sy + (a[i + 1] - sy) * k); break }
+      path.lineTo(a[i], a[i + 1]); used += sl; i += 2
+    }
     p.color = col; p.strokeWidth = w
     if (dashed) p.pathEffect = DashPathEffect(floatArrayOf(12 * dn, 7 * dn), 0f)
     cv.drawPath(path, p)
@@ -49,75 +50,6 @@ class OverlayView(c: Context) : View(c) {
     cv.drawText(txt, cx, cy + size * 0.35f, tp)
   }
 
-  // خط التصويب الحالي (مقروء من اللعبة) ممتداً: الارتدادات + أين تصطدم + أين تذهب الكرتان بعد ذلك
-  private fun drawAim(cv: Canvas, a: AimRes, w: Float) {
-    val t = w * 0.85f
-    poly(cv, a.path, magenta, t, true)
-    if (!a.gx.isNaN()) {
-      p.color = magenta; p.strokeWidth = t; cv.drawCircle(a.gx, a.gy, a.r, p)
-      poly(cv, a.obj, blue, t, true)
-      poly(cv, a.cue, orange, t, true)
-      if (a.objPocket && a.obj.size >= 2) tag(cv, "✔", a.obj[a.obj.size - 2], a.obj[a.obj.size - 1], Bubble.GREEN, 15 * dn)
-    }
-    if (a.scratch) {
-      val e = if (a.cue.size >= 2) a.cue else a.path
-      if (e.size >= 2) tag(cv, "⚠ البيضاء تدخل الجيب", e[e.size - 2], e[e.size - 1], 0xFFFF6B5B.toInt(), 13 * dn)
-    }
-    var i = 0
-    while (i + 2 < a.bounces.size) {
-      tag(cv, "${a.bounces[i + 2].toInt()}°", a.bounces[i], a.bounces[i + 1], magenta, 12 * dn)
-      i += 3
-    }
-  }
-
-  // اقتراح غير محدد: خط رفيع شفاف مع رقمه
-  private fun drawOther(cv: Canvas, s: Shot, k: Int, w: Float) {
-    val t = w * 0.6f
-    p.color = Color.argb(125, 255, 255, 255); p.strokeWidth = t
-    cv.drawLine(s.cx, s.cy, s.gx, s.gy, p)
-    cv.drawCircle(s.gx, s.gy, s.r, p)
-    if (s.bx.isNaN()) cv.drawLine(s.tx, s.ty, s.px, s.py, p)
-    else { cv.drawLine(s.tx, s.ty, s.bx, s.by, p); cv.drawLine(s.bx, s.by, s.px, s.py, p) }
-    tag(cv, "${k + 1}", s.gx, s.gy - s.r * 2.3f, Color.WHITE, 14 * dn)
-  }
-
-  private fun drawSel(cv: Canvas, s: Shot, k: Int, w: Float) {
-    // خط الكرة البيضاء → موضع التماس
-    ln(cv, s.cx, s.cy, s.gx, s.gy, Color.YELLOW, w)
-    // الكرة الشبحية
-    ring(cv, s.gx, s.gy, s.r, Color.WHITE, w)
-    // مسار الكرة الهدف نحو الجيب
-    if (s.bx.isNaN()) ln(cv, s.tx, s.ty, s.px, s.py, Color.GREEN, w)
-    else { ln(cv, s.tx, s.ty, s.bx, s.by, Color.GREEN, w); ln(cv, s.bx, s.by, s.px, s.py, Color.GREEN, w) }
-    // علامة الكرة الهدف والجيب
-    ring(cv, s.tx, s.ty, s.r * 1.15f, Color.GREEN, w)
-    f.color = Color.argb(150, 0, 255, 0); cv.drawCircle(s.px, s.py, s.r * 0.6f, f)
-    // اتجاه البيضاء بعد الاصطدام
-    poly(cv, s.after, orange, w * 0.85f, true)
-    if (s.scratch && s.after.size >= 2) tag(cv, "⚠ سكراتش", s.after[s.after.size - 2], s.after[s.after.size - 1], 0xFFFF6B5B.toInt(), 13 * dn)
-    tag(cv, "${k + 1}", s.gx, s.gy - s.r * 2.3f, Color.YELLOW, 15 * dn)
-
-    // تلميح القوة بجانب الكرة البيضاء (على الجانب، بعيداً عن عصا اللعبة التي تكون خلف الكرة)
-    val dx = s.gx - s.cx; val dy = s.gy - s.cy
-    val l = max(1f, hypot(dx, dy))
-    val off = s.r * 2.8f
-    val txt = "${s.power}%"
-    tp.textSize = 16f * dn
-    val hw = tp.measureText(txt) / 2 + 8 * dn; val hh = tp.textSize / 2 + 4 * dn
-    val lx = (s.cx - dy / l * off).coerceIn(hw, max(hw, width - hw))
-    val ly = (s.cy + dx / l * off).coerceIn(hh, max(hh, height - hh))
-    cv.drawRoundRect(lx - hw, ly - hh, lx + hw, ly + hh, hh, hh, bg)
-    tp.color = when { s.power < 45 -> Bubble.GREEN; s.power < 75 -> Bubble.AMBER; else -> 0xFFFF6B5B.toInt() }
-    cv.drawText(txt, lx, ly + tp.textSize * 0.35f, tp)
-    if (aimText.isNotEmpty()) {
-      tp.textSize = 15f * dn
-      val aw = tp.measureText(aimText) / 2 + 8 * dn; val ah = tp.textSize / 2 + 4 * dn
-      val ay = (ly + hh + ah + 4 * dn).coerceAtMost(height - ah)
-      cv.drawRoundRect(lx - aw, ay - ah, lx + aw, ay + ah, ah, ah, bg)
-      tp.color = aimCol; cv.drawText(aimText, lx, ay + tp.textSize * 0.35f, tp)
-    }
-  }
-
   override fun onDraw(cv: Canvas) {
     val w = 2.8f * dn
     val tb = table
@@ -126,10 +58,45 @@ class OverlayView(c: Context) : View(c) {
       cv.drawRect(tb.l, tb.t, tb.r, tb.b, p)
       for (k in 0 until 6) cv.drawCircle(tb.pk[2 * k], tb.pk[2 * k + 1], 10 * dn, p)
     }
-    aimRes?.let { drawAim(cv, it, w) }
-    if (shots.isEmpty()) return
-    val sel = idx % shots.size
-    for (k in shots.indices) if (k != sel) drawOther(cv, shots[k], k, w)
-    drawSel(cv, shots[sel], sel, w)
+    val sc = scene ?: return
+    val cue = sc.cue() ?: return
+    val sel = sc.selShot()
+    val ar = sc.aimRes
+    val cyan = 0xFF40C4FF.toInt()
+
+    // الخط 1: اتجاه التصويب — دائماً ظاهر مع الارتدادات (حيّ من اللعبة، وإلا متقطع = الاتجاه المقترح)
+    if (ar != null) {
+      poly(cv, ar.path, cyan, w, !sc.aimIsLive)
+      var k = 0
+      while (k + 2 < ar.bounces.size) { f.color = cyan; cv.drawCircle(ar.bounces[k], ar.bounces[k + 1], 3.2f * dn, f); k += 3 }
+      if (!ar.gx.isNaN()) { p.color = cyan; p.strokeWidth = w * 0.8f; cv.drawCircle(ar.gx, ar.gy, ar.r, p) }
+    }
+
+    if (sel != null) {
+      // موضع الكرة الشبحية المثالي: الدائرة البيضاء التي يجب أن يمرّ بها خطك
+      p.color = Color.WHITE; p.strokeWidth = w * 0.9f; cv.drawCircle(sel.gx, sel.gy, sel.r, p)
+      // الخط 2: إدخال الكرة — مباشر، أو بارتداد عن جدار إن لم توجد ضربة مباشرة
+      if (sel.bx.isNaN()) ln(cv, sel.tx, sel.ty, sel.px, sel.py, Color.GREEN, w)
+      else {
+        ln(cv, sel.tx, sel.ty, sel.bx, sel.by, Color.GREEN, w); ln(cv, sel.bx, sel.by, sel.px, sel.py, Color.GREEN, w)
+        f.color = Color.GREEN; cv.drawCircle(sel.bx, sel.by, 3.2f * dn, f)
+      }
+      p.color = Color.GREEN; p.strokeWidth = w; cv.drawCircle(sel.tx, sel.ty, sel.r * 1.15f, p)
+      f.color = Color.argb(150, 0, 255, 0); cv.drawCircle(sel.px, sel.py, sel.r * 0.6f, f)
+      // بقية الاقتراحات: رقم صغير فوق الكرة الهدف فقط (بلا خطوط)
+      val si = sc.selIndex()
+      for ((k, s) in sc.shots.withIndex()) if (k != si) tag(cv, "${k + 1}", s.tx, s.ty - s.r * 2.2f, Color.argb(200, 255, 255, 255), 12 * dn)
+      // شارة واحدة بجانب البيضاء: القوة + تصحيح التصويب (+ تحذير إن كانت البيضاء ستدخل جيباً)
+      val dx = sel.gx - sel.cx; val dy = sel.gy - sel.cy
+      val l = max(1f, hypot(dx, dy)); val off = sel.r * 2.8f
+      val txt = "${sel.power}%" + (if (sel.bx.isNaN()) "" else " ↩") + (if (aimText.isNotEmpty()) "  $aimText" else "") + (if (sel.scratch) "  ⚠" else "")
+      tp.textSize = 15f * dn
+      val hw = tp.measureText(txt) / 2 + 8 * dn; val hh = tp.textSize / 2 + 4 * dn
+      val lx = (sel.cx - dy / l * off).coerceIn(hw, max(hw, width - hw))
+      val ly = (sel.cy + dx / l * off).coerceIn(hh, max(hh, height - hh))
+      cv.drawRoundRect(lx - hw, ly - hh, lx + hw, ly + hh, hh, hh, bg)
+      tp.color = if (aimText.isNotEmpty()) aimCol else when { sel.power < 45 -> Bubble.GREEN; sel.power < 75 -> Bubble.AMBER; else -> 0xFFFF6B5B.toInt() }
+      cv.drawText(txt, lx, ly + tp.textSize * 0.35f, tp)
+    }
   }
 }

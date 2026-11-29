@@ -20,8 +20,9 @@ object Geo {
             balls: List<Ball>, skip: Ball?, pk: List<Pair<Float, Float>>, maxB: Int): RayRes {
     val pts = ArrayList<Float>(); val bnc = ArrayList<Float>()
     val dl = hypot(dx0, dy0)
+    if (hx <= lx || hy <= ly) return RayRes(pts, null, Float.NaN, Float.NaN, bnc, false)
     if (dl < 1e-6f) return RayRes(pts, null, Float.NaN, Float.NaN, bnc, false)
-    var x = sx; var y = sy
+    var x = sx.coerceIn(lx, hx); var y = sy.coerceIn(ly, hy)
     var ux = dx0 / dl; var uy = dy0 / dl
     pts.add(x); pts.add(y)
     var nb = 0
@@ -66,7 +67,7 @@ object Geo {
         pts.add(gx); pts.add(gy)
         return RayRes(pts, hb, gx, gy, bnc, false)
       }
-      x += ux * tw; y += uy * tw
+      x = (x + ux * tw).coerceIn(lx, hx); y = (y + uy * tw).coerceIn(ly, hy)   // يمنع انجراف الفاصلة العائمة خارج الحدود
       pts.add(x); pts.add(y)
       if (nb >= maxB) return RayRes(pts, null, Float.NaN, Float.NaN, bnc, false)
       val hitX = twx <= twy; val hitY = twy <= twx

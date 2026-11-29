@@ -16,6 +16,19 @@ class Prefs(c: Context) {
   var group: Int
     get() = sp.getInt("group", 0).coerceIn(0, 3)
     set(v) { sp.edit().putInt("group", v).apply() }
+  // نافذة التصويب: مكانها، طيّها، وإظهارها
+  var px: Int
+    get() = sp.getInt("px", -1)
+    set(v) { sp.edit().putInt("px", v).apply() }
+  var py: Int
+    get() = sp.getInt("py", -1)
+    set(v) { sp.edit().putInt("py", v).apply() }
+  var panelCollapsed: Boolean
+    get() = sp.getBoolean("pc", false)
+    set(v) { sp.edit().putBoolean("pc", v).apply() }
+  var panelOn: Boolean
+    get() = sp.getBoolean("pon", true)
+    set(v) { sp.edit().putBoolean("pon", v).apply() }
   var calibStr: String?
     get() = sp.getString("calib", null)
     set(v) { sp.edit().putString("calib", v).apply() }
