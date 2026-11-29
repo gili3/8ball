@@ -5,31 +5,101 @@ import kotlin.math.*
 
 class Shot(val cx: Float, val cy: Float, val gx: Float, val gy: Float, val tx: Float, val ty: Float,
            val px: Float, val py: Float, val r: Float, val cut: Float, val power: Int, val bx: Float, val by: Float)
-class Analysis(val shots: List<Shot>, val msg: String)
-private class B(val cx: Float, val cy: Float, val br: Float)
-private class Blob(val cells: IntArray, val cx: Float, val cy: Float, val d: Float, val round: Boolean)
+// pts = مواقع كل الكرات (x,y بالبكسل) لمعرفة هل استقرت الكرات
+class Analysis(val shots: List<Shot>, val msg: String, val pts: FloatArray = FloatArray(0), val r: Float = 0f)
+private class B(val cx: Float, val cy: Float, val sc: Float)
 
 object Analyzer {
   const val S = 4
-  private fun key(c: Int) = ((Color.red(c) shr 5) shl 6) or ((Color.green(c) shr 5) shl 3) or (Color.blue(c) shr 5)
-  private fun mn(c: Int) = minOf(Color.red(c), Color.green(c), Color.blue(c))
   private fun seg(x: Float, y: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
     val dx = bx - ax; val dy = by - ay; val l = dx * dx + dy * dy
     val t = if (l == 0f) 0f else (((x - ax) * dx + (y - ay) * dy) / l).coerceIn(0f, 1f)
     return hypot(x - (ax + t * dx), y - (ay + t * dy))
   }
 
+  // مكوّنات متصلة (4 اتجاهات) من الخلايا الصحيحة في mask
+  private fun comps(m: BooleanArray, gw: Int, gh: Int, x0: Int, y0: Int, x1: Int, y1: Int): List<IntArray> {
+    val seen = BooleanArray(m.size); val st = IntArray(m.size); val buf = IntArray(m.size)
+    val out = ArrayList<IntArray>()
+    for (sy in y0..y1) for (sx in x0..x1) {
+      val si = sy * gw + sx
+      if (!m[si] || seen[si]) continue
+      var sp = 0; st[sp++] = si; seen[si] = true; var cnt = 0
+      while (sp > 0) {
+        val i = st[--sp]; val x = i % gw; val y = i / gw
+        buf[cnt++] = i
+        if (x + 1 <= x1) { val ni = i + 1; if (m[ni] && !seen[ni]) { seen[ni] = true; st[sp++] = ni } }
+        if (x - 1 >= x0) { val ni = i - 1; if (m[ni] && !seen[ni]) { seen[ni] = true; st[sp++] = ni } }
+        if (y + 1 <= y1) { val ni = i + gw; if (m[ni] && !seen[ni]) { seen[ni] = true; st[sp++] = ni } }
+        if (y - 1 >= y0) { val ni = i - gw; if (m[ni] && !seen[ni]) { seen[ni] = true; st[sp++] = ni } }
+      }
+      out.add(buf.copyOf(cnt))
+    }
+    return out
+  }
+
   // pix = شبكة بكسلات مصغّرة (كل S بكسل)، حجمها gw × gh
   fun analyze(pix: IntArray, gw: Int, gh: Int, ex: Rect? = null): Analysis {
-    // 1) لون الطاولة = أكثر لون تكراراً
-    val hist = HashMap<Int, Int>()
-    for (c in pix) { val k = key(c); hist[k] = (hist[k] ?: 0) + 1 }
-    val fk = hist.maxByOrNull { it.value }?.key ?: return Analysis(emptyList(), "لا أرى صورة الشاشة")
-    var sr = 0L; var sg = 0L; var sb = 0L; var n = 0L
-    for (c in pix) if (key(c) == fk) { sr += Color.red(c); sg += Color.green(c); sb += Color.blue(c); n++ }
-    if (n == 0L) return Analysis(emptyList(), "لا أرى صورة الشاشة")
-    val mr = (sr / n).toInt(); val mg = (sg / n).toInt(); val mb = (sb / n).toInt()
-    val felt = BooleanArray(pix.size) { abs(Color.red(pix[it]) - mr) + abs(Color.green(pix[it]) - mg) + abs(Color.blue(pix[it]) - mb) < 70 }
+    val n = gw * gh
+    // 1) لون الطاولة: اللون السائد في وسط الشاشة (لأن الخلفية قد تكون الأكثر انتشاراً)
+    val hv = FloatArray(3)
+    val H = FloatArray(n); val Sa = FloatArray(n); val V = FloatArray(n)
+    for (i in 0 until n) { Color.colorToHSV(pix[i], hv); H[i] = hv[0]; Sa[i] = hv[1]; V[i] = hv[2] }
+    val cy0 = (gh * 0.3f).toInt(); val cy1 = (gh * 0.7f).toInt(); val cx0 = (gw * 0.3f).toInt(); val cx1 = (gw * 0.7f).toInt()
+    val hist = IntArray(36); var tot = 0
+    for (y in cy0 until cy1) for (x in cx0 until cx1) {
+      val i = y * gw + x
+      if (Sa[i] > 0.3f && V[i] > 0.3f) { hist[(H[i] / 10f).toInt().coerceIn(0, 35)]++; tot++ }
+    }
+    if (tot < 50) return Analysis(emptyList(), "لا أرى طاولة — افتح اللعبة")
+    var pkb = 0
+    for (b in 1 until 36) if (hist[b] > hist[pkb]) pkb = b
+    val center = pkb * 10f + 5f
+    var so = 0.0; var ss = 0.0; var vs = 0.0; var nn = 0
+    for (y in cy0 until cy1) for (x in cx0 until cx1) {
+      val i = y * gw + x
+      if (Sa[i] > 0.3f && V[i] > 0.3f) {
+        var o = H[i] - center
+        while (o > 180f) o -= 360f
+        while (o < -180f) o += 360f
+        if (abs(o) < 20f) { so += o; ss += Sa[i]; vs += V[i]; nn++ }
+      }
+    }
+    if (nn == 0) return Analysis(emptyList(), "لا أرى طاولة — افتح اللعبة")
+    val ref = center + (so / nn).toFloat(); val sref = (ss / nn).toFloat(); val vref = (vs / nn).toFloat()
+    // نموذج محلي للون الطاولة: يتحمّل التدرج في الإضاءة، ويفرّق كرات بلون قريب من القماش (أزرق على أزرق)
+    val gw1 = gw + 1
+    val iC = DoubleArray(gw1 * (gh + 1)); val iH = DoubleArray(gw1 * (gh + 1))
+    val iS = DoubleArray(gw1 * (gh + 1)); val iV = DoubleArray(gw1 * (gh + 1))
+    val ho = FloatArray(n); val loose = BooleanArray(n)
+    for (y in 0 until gh) for (x in 0 until gw) {
+      val i = y * gw + x
+      var o = H[i] - ref
+      while (o > 180f) o -= 360f
+      while (o < -180f) o += 360f
+      ho[i] = o
+      val l = abs(o) < 20f && Sa[i] > 0.35f * sref && V[i] > 0.5f * vref
+      loose[i] = l
+      val a = (y + 1) * gw1 + x + 1; val b = y * gw1 + x + 1; val cc2 = (y + 1) * gw1 + x; val d0 = y * gw1 + x
+      iC[a] = (if (l) 1.0 else 0.0) + iC[b] + iC[cc2] - iC[d0]
+      iH[a] = (if (l) o.toDouble() else 0.0) + iH[b] + iH[cc2] - iH[d0]
+      iS[a] = (if (l) Sa[i].toDouble() else 0.0) + iS[b] + iS[cc2] - iS[d0]
+      iV[a] = (if (l) V[i].toDouble() else 0.0) + iV[b] + iV[cc2] - iV[d0]
+    }
+    fun box(I: DoubleArray, xa: Int, ya: Int, xb: Int, yb: Int) = I[yb * gw1 + xb] - I[ya * gw1 + xb] - I[yb * gw1 + xa] + I[ya * gw1 + xa]
+    val wr = 10
+    val felt = BooleanArray(n)
+    for (y in 0 until gh) for (x in 0 until gw) {
+      val i = y * gw + x
+      if (!loose[i]) continue
+      val xa = max(0, x - wr); val xb = min(gw, x + wr + 1); val ya = max(0, y - wr); val yb = min(gh, y + wr + 1)
+      val cnt = box(iC, xa, ya, xb, yb)
+      if (cnt < 0.15 * (xb - xa) * (yb - ya)) continue
+      val hm = (box(iH, xa, ya, xb, yb) / cnt).toFloat()
+      val sm = (box(iS, xa, ya, xb, yb) / cnt).toFloat()
+      val vm = (box(iV, xa, ya, xb, yb) / cnt).toFloat()
+      felt[i] = abs(ho[i] - hm) < 7f && abs(Sa[i] - sm) < 0.25f && abs(V[i] - vm) < 0.2f
+    }
     // تجاهل مكان الزر العائم حتى لا يُحسب ككرة
     if (ex != null) for (y in max(0, ex.top) until min(gh, ex.bottom)) for (x in max(0, ex.left) until min(gw, ex.right)) felt[y * gw + x] = true
     // 2) حدود الطاولة
@@ -43,81 +113,81 @@ object Analyzer {
     val pk = listOf(
       x0.toFloat() to y0.toFloat(), x1.toFloat() to y0.toFloat(), x0.toFloat() to y1.toFloat(),
       x1.toFloat() to y1.toFloat(), xm to y0.toFloat(), xm to y1.toFloat())
-    fun near(x: Float, y: Float) = pk.any { hypot(x - it.first, y - it.second) < 0.03f * (x1 - x0) }
-    // 3) بقع غير الطاولة داخل الحدود
-    val seen = BooleanArray(pix.size); val st = IntArray(pix.size); val buf = IntArray(pix.size)
-    val blobs = ArrayList<Blob>()
-    for (sy in y0..y1) for (sx in x0..x1) {
-      val si = sy * gw + sx
-      if (felt[si] || seen[si]) continue
-      var sp = 0; st[sp++] = si; seen[si] = true
-      var cnt = 0; var sxx = 0L; var syy = 0L
-      var mnx = sx; var mxx = sx; var mny = sy; var mxy = sy
-      while (sp > 0) {
-        val i = st[--sp]; val x = i % gw; val y = i / gw
-        buf[cnt++] = i; sxx += x; syy += y
-        if (x < mnx) mnx = x
-        if (x > mxx) mxx = x
-        if (y < mny) mny = y
-        if (y > mxy) mxy = y
-        for (k in 0..3) {
-          val nx = x + (if (k == 0) 1 else if (k == 1) -1 else 0)
-          val ny = y + (if (k == 2) 1 else if (k == 3) -1 else 0)
-          if (nx < x0 || nx > x1 || ny < y0 || ny > y1) continue
-          val ni = ny * gw + nx
-          if (!felt[ni] && !seen[ni]) { seen[ni] = true; st[sp++] = ni }
-        }
-      }
-      if (cnt < 6) continue
+    val tw = (x1 - x0).toFloat()
+    fun near(x: Float, y: Float) = pk.any { hypot(x - it.first, y - it.second) < 0.035f * tw }
+    // 3) كل ما ليس لون الطاولة داخل الحدود
+    val mask = BooleanArray(n)
+    for (y in y0..y1) for (x in x0..x1) mask[y * gw + x] = !felt[y * gw + x]
+    // 4) حجم الكرة = وسيط البقع المستديرة، وإلا نسبة من عرض الطاولة
+    val ds = ArrayList<Float>()
+    for (c in comps(mask, gw, gh, x0, y0, x1, y1)) {
+      if (c.size < 6) continue
+      var mnx = Int.MAX_VALUE; var mxx = -1; var mny = Int.MAX_VALUE; var mxy = -1; var sx = 0L; var sy = 0L
+      for (i in c) { val x = i % gw; val y = i / gw; sx += x; sy += y
+        if (x < mnx) mnx = x; if (x > mxx) mxx = x; if (y < mny) mny = y; if (y > mxy) mxy = y }
       val bw = mxx - mnx + 1; val bh = mxy - mny + 1
-      val round = max(bw, bh) <= 1.3f * min(bw, bh) && cnt >= 0.6f * bw * bh
-      blobs.add(Blob(buf.copyOf(cnt), sxx.toFloat() / cnt, syy.toFloat() / cnt, (bw + bh) / 2f, round))
+      val round = max(bw, bh) <= 1.3f * min(bw, bh) && c.size >= 0.6f * bw * bh
+      if (round && !near(sx.toFloat() / c.size, sy.toFloat() / c.size)) ds.add((bw + bh) / 2f)
     }
-    // 4) حجم الكرة = وسيط البقع المستديرة
-    val ds = blobs.filter { it.round && !near(it.cx, it.cy) }.map { it.d }.sorted()
-    if (ds.isEmpty()) return Analysis(emptyList(), "لم أجد كرات على الطاولة")
-    val d = ds[ds.size / 2]
-    val area = Math.PI.toFloat() * (d / 2) * (d / 2)
-    val found = ArrayList<B>()
-    val m = BooleanArray(pix.size)
-    val hr = ceil(d / 2).toInt()
-    val rr = d * 0.45f; val ri = ceil(rr).toInt()
+    ds.sort()
+    val d = (if (ds.isEmpty()) 0.03f * tw else ds[ds.size / 2]).coerceIn(0.02f * tw, 0.045f * tw)
+    // 5) تآكل (erosion) يزيل الخطوط الرفيعة (عصا التصويب وخط اللعبة) ويترك الكرات
+    val re = max(1, (d * 0.33f).roundToInt())
     val offs = ArrayList<Int>()
-    for (dy in -ri..ri) for (dx in -ri..ri) if (dx * dx + dy * dy <= rr * rr) offs.add(dy * gw + dx)
-    for (b in blobs) {
-      val a = b.cells.size
-      if (a < 0.5f * area) continue
-      if (b.round && abs(b.d - d) < 0.4f * d) {
-        if (!near(b.cx, b.cy)) found.add(B(b.cx, b.cy, b.cells.map { mn(pix[it]) }.average().toFloat()))
-      } else if (a > 1.5f * area && a < 40 * area) {
-        // كرات ملتصقة: نفصلها بأقراص بحجم الكرة
-        for (c in b.cells) m[c] = true
-        repeat(25) {
-          var bs = -1; var bi = -1
-          for (c in b.cells) if (m[c]) {
-            val cx = c % gw; val cy = c / gw
-            if (cx < ri || cy < ri || cx >= gw - ri || cy >= gh - ri) continue
-            var sc = 0
-            for (o in offs) if (m[c + o]) sc++
-            if (sc > bs) { bs = sc; bi = c }
-          }
-          if (bi < 0 || bs < 0.7f * offs.size) return@repeat
-          val bx = bi % gw; val by = bi / gw
-          var ax = 0L; var ay = 0L; var k = 0; var br = 0L
-          for (dy in -hr..hr) for (dx in -hr..hr) {
-            val x = bx + dx; val y = by + dy
-            if (x < 0 || y < 0 || x >= gw || y >= gh || dx * dx + dy * dy > (d / 2) * (d / 2)) continue
-            val idx = y * gw + x
-            if (m[idx]) { ax += x; ay += y; br += mn(pix[idx]); k++; m[idx] = false }
-          }
-          if (k > 0 && !near(ax.toFloat() / k, ay.toFloat() / k)) found.add(B(ax.toFloat() / k, ay.toFloat() / k, br.toFloat() / k))
-        }
-        for (c in b.cells) m[c] = false
+    for (dy in -re..re) for (dx in -re..re) if (dx * dx + dy * dy <= re * re) offs.add(dy * gw + dx)
+    val er = BooleanArray(n)
+    for (y in y0 + re..y1 - re) for (x in x0 + re..x1 - re) {
+      val i = y * gw + x
+      if (!mask[i]) continue
+      var ok = true
+      for (o in offs) if (!mask[i + o]) { ok = false; break }
+      er[i] = ok
+    }
+    val exp = (Math.PI * max(0.5f, d / 2 - re) * max(0.5f, d / 2 - re)).toFloat()
+    val rr = max(2, (d / 2).toInt())
+    val found = ArrayList<B>()
+    for (c in comps(er, gw, gh, x0, y0, x1, y1)) {
+      if (c.size < max(2f, 0.3f * exp) || c.size > 4 * exp + 10) continue
+      var sx = 0L; var sy = 0L
+      var mnx = Int.MAX_VALUE; var mxx = -1; var mny = Int.MAX_VALUE; var mxy = -1
+      for (i in c) { val x = i % gw; val y = i / gw; sx += x; sy += y
+        if (x < mnx) mnx = x; if (x > mxx) mxx = x; if (y < mny) mny = y; if (y > mxy) mxy = y }
+      val bx = sx.toFloat() / c.size; val by = sy.toFloat() / c.size
+      if (near(bx, by)) continue
+      val ew = mxx - mnx + 1; val eh = mxy - mny + 1
+      if (max(ew, eh) > 2.2f * min(ew, eh) || c.size < 0.4f * ew * eh) continue   // ليست دائرية
+      val cX = bx.roundToInt(); val cY = by.roundToInt()
+      // الكرة قرص مصمت ومعزول: داخلها غير طاولة وحولها طاولة (يستبعد الحروف والنصوص)
+      val r2 = max(2, (d / 2 * 0.85f).toInt()); var inN = 0; var inT = 0
+      for (dy in -r2..r2) for (dx in -r2..r2) if (dx * dx + dy * dy <= r2 * r2) {
+        if (mask[(cY + dy).coerceIn(0, gh - 1) * gw + (cX + dx).coerceIn(0, gw - 1)]) inN++; inT++ }
+      if (inN < 0.85f * inT) continue
+      val ri = d / 2 + 1; val ro = d / 2 + 3; val q = ro.toInt() + 1; var ringN = 0; var ringT = 0
+      for (dy in -q..q) for (dx in -q..q) { val dd = (dx * dx + dy * dy).toFloat()
+        if (dd >= ri * ri && dd <= ro * ro) {
+          if (mask[(cY + dy).coerceIn(0, gh - 1) * gw + (cX + dx).coerceIn(0, gw - 1)]) ringN++; ringT++ } }
+      if (ringN > 0.5f * ringT) continue
+      // بياض الكرة: الكرة البيضاء بيضاء بالكامل بلا ألوان
+      val bX = cX; val bY = cY
+      var white = 0; var col = 0; var tt = 0
+      for (dy in -rr..rr) for (dx in -rr..rr) {
+        if (dx * dx + dy * dy > rr * rr) continue
+        val x = (bX + dx).coerceIn(0, gw - 1); val y = (bY + dy).coerceIn(0, gh - 1)
+        val c0 = pix[y * gw + x]
+        val mx = max(Color.red(c0), max(Color.green(c0), Color.blue(c0)))
+        val mn = min(Color.red(c0), min(Color.green(c0), Color.blue(c0)))
+        if (mn > 170 && mx - mn < 45) white++
+        if (mx - mn > 70) col++
+        tt++
       }
+      found.add(B(bx, by, (white - 1.5f * col) / max(1, tt)))
     }
     if (found.size < 2) return Analysis(emptyList(), "لم أجد كرات كافية")
-    val cue = found.maxByOrNull { it.br }!!
-    if (cue.br < 170) return Analysis(emptyList(), "لم أجد الكرة البيضاء")
+    val cue = found.maxByOrNull { it.sc }!!
+    if (cue.sc < 0.25f) return Analysis(emptyList(), "لم أجد الكرة البيضاء")
+    val pts = FloatArray(found.size * 2)
+    for ((k, b) in found.withIndex()) { pts[2 * k] = b.cx * S + S / 2f; pts[2 * k + 1] = b.cy * S + S / 2f }
+    // 6) البحث عن الضربات (مباشرة + ارتداد من جدار)
     val r = d * S / 2f; val W = ((x1 - x0) * S).toFloat()
     val lx = x0 * S + r; val hx = x1 * S - r; val ly = y0 * S + r; val hy = y1 * S - r
     val cx = cue.cx * S + S / 2f; val cy = cue.cy * S + S / 2f
@@ -165,6 +235,6 @@ object Analyzer {
       }
     }
     val res = out.sortedByDescending { it.first }.take(5).map { it.second }
-    return Analysis(res, if (res.isEmpty()) "لا توجد ضربة واضحة" else "")
+    return Analysis(res, if (res.isEmpty()) "لا توجد ضربة واضحة" else "", pts, r)
   }
 }

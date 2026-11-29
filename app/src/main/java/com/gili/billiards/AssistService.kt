@@ -30,9 +30,11 @@ class AssistService : Service() {
   private val h = Handler(Looper.getMainLooper())
   private var w = 0; private var sh = 0
   private var last: IntArray? = null; private var lgw = 0; private var lgh = 0
-  private var lastFrame = 0L; private var drawn = 0L
-  private var done = true; private var busy = false; private var gen = 0
+  private var busy = false; private var gen = 0
   private var paused = false
+  private var lastAnalysis = 0L
+  private var prevPts: FloatArray? = null
+  private var shownPts: FloatArray? = null
   private var msg = "جارٍ التحليل..."
   override fun onBind(i: Intent?): IBinder? = null
 
@@ -69,7 +71,7 @@ class AssistService : Service() {
         FLAG_NOT_TOUCHABLE or FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
       lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
       wm.addView(view, lp)
-      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { ignoreFrames() })
+      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { })
       bubble.show()
       setupDisplay()
       running = true
@@ -97,12 +99,9 @@ class AssistService : Service() {
     if (vd == null) vd = proj!!.createVirtualDisplay("v", w, sh, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, nr.surface, null, null)
     else { vd!!.resize(w, sh, dpi); vd!!.surface = nr.surface }
     old?.close()
-    last = null; done = true; gen++
+    last = null; gen++; prevPts = null; shownPts = null
     view.shots = emptyList(); view.invalidate()
   }
-
-  // تجاهل الإطارات الناتجة عن تحريك الزر أو رسمنا نحن
-  private fun ignoreFrames() { drawn = SystemClock.uptimeMillis() }
 
   private fun status(t: String, color: Int) {
     msg = t
@@ -119,23 +118,37 @@ class AssistService : Service() {
 
   private fun next() {
     if (view.shots.isEmpty()) return
-    view.idx++; view.invalidate(); ignoreFrames()
+    view.idx++; view.invalidate()
     val (t, c) = describe(); status(t, c)
   }
+
+  private fun clearShots() { view.shots = emptyList(); view.idx = 0; view.invalidate(); shownPts = null }
 
   private fun togglePause() {
     paused = !paused
     bubble.setPaused(paused)
     if (paused) {
-      view.shots = emptyList(); view.invalidate(); ignoreFrames()
+      clearShots(); prevPts = null
       status("متوقف مؤقتاً", Bubble.GRAY)
     } else {
-      done = last == null; lastFrame = 0L
+      lastAnalysis = 0L; prevPts = null; shownPts = null
       status("جارٍ التحليل...", Bubble.AMBER)
     }
   }
 
-  // الرسم يختفي فقط عند تغير شاشة اللعبة، ويظهر بعد ما تهدأ الكرات
+  // نفس الكرات تقريباً في نفس الأماكن؟ (يعني الكرات مستقرة)
+  private fun same(a: FloatArray, b: FloatArray, tol: Float): Boolean {
+    if (a.size != b.size) return false
+    for (i in 0 until a.size / 2) {
+      var ok = false
+      for (j in 0 until b.size / 2) if (Math.hypot((a[2 * i] - b[2 * j]).toDouble(), (a[2 * i + 1] - b[2 * j + 1]).toDouble()) <= tol) { ok = true; break }
+      if (!ok) return false
+    }
+    return true
+  }
+
+  // اللعبة ترسم باستمرار (مؤقت اللاعب مثلاً) فلا ننتظر «سكون الشاشة»:
+  // نحلل آخر إطار كل ~0.7 ثانية، ونعرض الضربات فقط حين تستقر الكرات في مكانها
   private fun tick() {
     try {
       val (nw, nh) = size()
@@ -144,40 +157,47 @@ class AssistService : Service() {
       val img = reader?.acquireLatestImage()
       if (img != null) {
         try {
-          if (now - drawn > 900) {
-            val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride
-            val S = Analyzer.S; val gw = w / S; val gh = sh / S
-            val arr = IntArray(gw * gh)
-            for (y in 0 until gh) {
-              val ro = y * S * rs
-              for (x in 0 until gw) {
-                val o = ro + x * S * ps
-                arr[y * gw + x] = Color.rgb(buf.get(o).toInt() and 255, buf.get(o + 1).toInt() and 255, buf.get(o + 2).toInt() and 255)
-              }
+          val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride
+          val S = Analyzer.S; val gw = w / S; val gh = sh / S
+          val arr = IntArray(gw * gh)
+          for (y in 0 until gh) {
+            val ro = y * S * rs
+            for (x in 0 until gw) {
+              val o = ro + x * S * ps
+              arr[y * gw + x] = Color.rgb(buf.get(o).toInt() and 255, buf.get(o + 1).toInt() and 255, buf.get(o + 2).toInt() and 255)
             }
-            last = arr; lgw = gw; lgh = gh; lastFrame = now; done = false; gen++
-            if (view.shots.isNotEmpty()) { view.shots = emptyList(); view.invalidate() }
-            if (!paused) status("جارٍ التحليل...", Bubble.AMBER)
           }
+          last = arr; lgw = gw; lgh = gh
         } finally { img.close() }
-      } else if (!paused && !done && !busy && last != null && now - lastFrame > 500) {
-        done = true; busy = true
+      }
+      if (!paused && !busy && last != null && now - lastAnalysis > 700) {
+        lastAnalysis = now; busy = true
         val a = last!!; val g = gen; val gw = lgw; val gh = lgh
         val r0 = bubble.screenRect(); val S = Analyzer.S
         val ex = Rect(r0.left / S - 1, r0.top / S - 1, r0.right / S + 2, r0.bottom / S + 2)
         Thread {
           val r: Analysis = try { Analyzer.analyze(a, gw, gh, ex) } catch (e: Throwable) { Analysis(emptyList(), "تعذّر التحليل") }
-          h.post {
-            busy = false
-            if (g == gen && !paused) {
-              view.shots = r.shots; view.idx = 0; view.invalidate(); drawn = SystemClock.uptimeMillis()
-              if (r.shots.isEmpty()) status(r.msg, Bubble.AMBER) else { val (t, c) = describe(); status(t, c) }
-            } else if (g != gen) done = false
-          }
+          h.post { onResult(r, g) }
         }.start()
       }
     } catch (e: Throwable) { busy = false }
     h.postDelayed(::tick, 300)
+  }
+
+  private fun onResult(r: Analysis, g: Int) {
+    busy = false
+    if (paused || g != gen || !running) return
+    if (r.pts.isEmpty()) { clearShots(); prevPts = null; status(r.msg, Bubble.AMBER); return }
+    val tol = r.r * 0.6f
+    val stable = prevPts?.let { same(it, r.pts, tol) } ?: false
+    prevPts = r.pts
+    if (!stable) {
+      if (view.shots.isNotEmpty()) clearShots()
+      status("جارٍ التحليل...", Bubble.AMBER)
+    } else if (shownPts?.let { same(it, r.pts, tol) } != true) {
+      view.shots = r.shots; view.idx = 0; shownPts = r.pts; view.invalidate()
+      if (r.shots.isEmpty()) status(r.msg, Bubble.AMBER) else { val (t, c) = describe(); status(t, c) }
+    }
   }
 
   override fun onDestroy() {
