@@ -36,6 +36,9 @@ class AssistService : Service() {
   private var prevPts: FloatArray? = null
   private var shownPts: FloatArray? = null
   private var msg = "جارٍ التحليل..."
+  private val prefs by lazy { Prefs(this) }
+  private var misses = 0      // عدد التحليلات المتتالية التي فُقدت فيها كرة من الكرات المقفولة
+  private var lockR = 0f      // نصف قطر الكرة وقت قفل الضربات
   override fun onBind(i: Intent?): IBinder? = null
 
   private fun pi(a: String) = PendingIntent.getService(this, a.hashCode(), Intent(this, AssistService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE)
@@ -67,11 +70,12 @@ class AssistService : Service() {
       }, h)
       wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
       view = OverlayView(this)
+      applySettings()
       val lp = WindowManager.LayoutParams(-1, -1, TYPE_APPLICATION_OVERLAY,
         FLAG_NOT_TOUCHABLE or FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
       lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
       wm.addView(view, lp)
-      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { })
+      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); view.invalidate(); val (t, c) = describe(); status(t, c) })
       bubble.show()
       setupDisplay()
       running = true
@@ -109,20 +113,37 @@ class AssistService : Service() {
     if (::nm.isInitialized) nm.notify(1, nb.setContentText(t).build())
   }
 
+  private fun applySettings() {
+    view.single = prefs.single; view.thick = prefs.thick
+    if (prefs.single) view.idx = 0
+  }
+
   private fun describe(): Pair<String, Int> {
     val s = view.shots
     if (s.isEmpty()) return msg to Bubble.AMBER
-    val k = view.idx % s.size; val x = s[k]
-    return ("ضربة ${k + 1}/${s.size} | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد")) to Bubble.GREEN
+    val k = if (prefs.single) 0 else view.idx % s.size; val x = s[k]
+    val head = if (prefs.single) "أفضل ضربة" else "ضربة ${k + 1}/${s.size}"
+    return ("$head | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد")) to Bubble.GREEN
+  }
+
+  // اهتزاز قصير عند ظهور ضربة، فلا تحتاج أن تراقب الزر
+  @Suppress("DEPRECATION")
+  private fun buzz() {
+    if (!prefs.haptic) return
+    runCatching {
+      val v = if (Build.VERSION.SDK_INT >= 31) getSystemService(VibratorManager::class.java).defaultVibrator
+              else getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+      if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createOneShot(70, VibrationEffect.DEFAULT_AMPLITUDE)) else v.vibrate(70)
+    }
   }
 
   private fun next() {
-    if (view.shots.isEmpty()) return
+    if (view.shots.isEmpty() || prefs.single) return
     view.idx++; view.invalidate()
     val (t, c) = describe(); status(t, c)
   }
 
-  private fun clearShots() { view.shots = emptyList(); view.idx = 0; view.invalidate(); shownPts = null }
+  private fun clearShots() { view.shots = emptyList(); view.idx = 0; view.invalidate(); shownPts = null; misses = 0 }
 
   private fun togglePause() {
     paused = !paused
@@ -145,6 +166,18 @@ class AssistService : Service() {
       if (!ok) return false
     }
     return true
+  }
+
+  // كم كرة من base لم تعد موجودة في now؟ الكرات الجديدة في now
+  // (الكرة الشبحية، رأس العصا، خط التصويب) لا تُحسب، فتحريك العصا لا يمسح الضربات
+  private fun missing(base: FloatArray, now: FloatArray, tol: Float): Int {
+    var m = 0
+    for (i in 0 until base.size / 2) {
+      var ok = false
+      for (j in 0 until now.size / 2) if (Math.hypot((base[2 * i] - now[2 * j]).toDouble(), (base[2 * i + 1] - now[2 * j + 1]).toDouble()) <= tol) { ok = true; break }
+      if (!ok) m++
+    }
+    return m
   }
 
   // اللعبة ترسم باستمرار (مؤقت اللاعب مثلاً) فلا ننتظر «سكون الشاشة»:
@@ -170,7 +203,7 @@ class AssistService : Service() {
           last = arr; lgw = gw; lgh = gh
         } finally { img.close() }
       }
-      if (!paused && !busy && last != null && now - lastAnalysis > 700) {
+      if (!paused && !busy && last != null && now - lastAnalysis > (if (shownPts != null) 400 else 700)) {
         lastAnalysis = now; busy = true
         val a = last!!; val g = gen; val gw = lgw; val gh = lgh
         val r0 = bubble.screenRect(); val S = Analyzer.S
@@ -187,6 +220,18 @@ class AssistService : Service() {
   private fun onResult(r: Analysis, g: Int) {
     busy = false
     if (paused || g != gen || !running) return
+    // الضربات معروضة: نُبقيها مقفولة حتى تتحرك الكرات التي قُفلت عليها فعلاً.
+    // أثناء التصويب تتغير الصورة (عصا، خط، كرة شبحية) لكن الكرات الأصلية لا تتحرك.
+    val base = shownPts
+    if (base != null && view.shots.isNotEmpty()) {
+      val failed = r.pts.isEmpty()
+      val gone = if (failed) 0 else missing(base, r.pts, (if (r.r > 0f) r.r else lockR) * 0.8f)
+      if (!failed && gone == 0) { misses = 0; return }
+      misses++
+      // ضربة حقيقية: 3 كرات اختفت دفعة واحدة، أو كرة مفقودة في تحليلين متتاليين، أو فشل التحليل 4 مرات متتالية
+      if ((!failed && (gone >= 3 || misses >= 2)) || misses >= 4) { clearShots(); prevPts = null; status("جارٍ التحليل...", Bubble.AMBER) }
+      return
+    }
     if (r.pts.isEmpty()) { clearShots(); prevPts = null; status(r.msg, Bubble.AMBER); return }
     val tol = r.r * 0.6f
     val stable = prevPts?.let { same(it, r.pts, tol) } ?: false
@@ -195,8 +240,8 @@ class AssistService : Service() {
       if (view.shots.isNotEmpty()) clearShots()
       status("جارٍ التحليل...", Bubble.AMBER)
     } else if (shownPts?.let { same(it, r.pts, tol) } != true) {
-      view.shots = r.shots; view.idx = 0; shownPts = r.pts; view.invalidate()
-      if (r.shots.isEmpty()) status(r.msg, Bubble.AMBER) else { val (t, c) = describe(); status(t, c) }
+      view.shots = r.shots; view.idx = 0; shownPts = r.pts; lockR = r.r; misses = 0; view.invalidate()
+      if (r.shots.isEmpty()) status(r.msg, Bubble.AMBER) else { buzz(); val (t, c) = describe(); status(t, c) }
     }
   }
 

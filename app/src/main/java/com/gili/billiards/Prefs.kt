@@ -1,0 +1,24 @@
+package com.gili.billiards
+import android.content.Context
+
+// إعدادات محفوظة بين التشغيلات
+class Prefs(c: Context) {
+  private val sp = c.getSharedPreferences("p", Context.MODE_PRIVATE)
+  var single: Boolean
+    get() = sp.getBoolean("single", false)
+    set(v) { sp.edit().putBoolean("single", v).apply() }
+  var haptic: Boolean
+    get() = sp.getBoolean("haptic", true)
+    set(v) { sp.edit().putBoolean("haptic", v).apply() }
+  // سماكة الخطوط: 0 رفيع، 1 متوسط، 2 سميك
+  var thick: Int
+    get() = sp.getInt("thick", 1).coerceIn(0, 2)
+    set(v) { sp.edit().putInt("thick", v).apply() }
+  // مكان الزر العائم (-1 = لم يُحفظ بعد)
+  var bx: Int
+    get() = sp.getInt("bx", -1)
+    set(v) { sp.edit().putInt("bx", v).apply() }
+  var by: Int
+    get() = sp.getInt("by", -1)
+    set(v) { sp.edit().putInt("by", v).apply() }
+}

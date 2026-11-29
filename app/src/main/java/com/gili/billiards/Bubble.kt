@@ -24,12 +24,16 @@ class Bubble(
   private val onToggle: () -> Unit,
   private val onNext: () -> Unit,
   private val onClose: () -> Unit,
-  private val onMoved: () -> Unit
+  private val onMoved: () -> Unit,
+  private val prefs: Prefs,
+  private val onSettings: () -> Unit
 ) {
   companion object {
     const val GREEN = 0xFF2ECC71.toInt()
     const val AMBER = 0xFFF2B632.toInt()
     const val GRAY = 0xFF8A8A8A.toInt()
+    private const val OFF = 0xFF3B7A57.toInt()
+    private const val ON = 0xFFD98E04.toInt()
   }
   private val d = ctx.resources.displayMetrics.density
   private fun dp(v: Int) = (v * d).toInt()
@@ -41,6 +45,9 @@ class Bubble(
     setPadding(dp(6), dp(4), dp(6), dp(4))
   }
   private val pauseBtn = circle("⏸", 0xFF3B7A57.toInt()) { onToggle() }
+  private val singleBtn = circle("", OFF) { prefs.single = !prefs.single; refresh(); onSettings() }
+  private val thickBtn = circle("", OFF) { prefs.thick = (prefs.thick + 1) % 3; refresh(); onSettings() }
+  private val hapticBtn = circle("", OFF) { prefs.haptic = !prefs.haptic; refresh(); onSettings() }
   private val head = FrameLayout(ctx).apply {
     background = ring; elevation = dp(6).toFloat()
     addView(ImageView(ctx).apply { setImageResource(R.drawable.bubble_logo); scaleType = ImageView.ScaleType.FIT_XY },
@@ -57,6 +64,10 @@ class Bubble(
       addView(circle("⏭", 0xFF3B7A57.toInt()) { onNext() })
       addView(circle("✕", 0xFFC0392B.toInt()) { onClose() })
     })
+    addView(LinearLayout(ctx).apply {
+      orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+      addView(singleBtn); addView(thickBtn); addView(hapticBtn)
+    })
   }
   // LTR دائماً حتى لا ينقلب المكان في واجهة عربية
   private val root = LinearLayout(ctx).apply {
@@ -67,12 +78,24 @@ class Bubble(
   }
   private val lp = WindowManager.LayoutParams(-2, -2, TYPE_APPLICATION_OVERLAY,
     FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT).apply {
-    gravity = Gravity.TOP or Gravity.LEFT; x = dp(8); y = dp(120)
+    gravity = Gravity.TOP or Gravity.LEFT
+    x = if (prefs.bx >= 0) prefs.bx else dp(8); y = if (prefs.by >= 0) prefs.by else dp(120)
     layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
   }
   private var expanded = false
   private var shift = 0
   private var shown = false
+
+  private fun tint(v: TextView, color: Int) { (v.background as GradientDrawable).setColor(color) }
+
+  // يحدّث أشكال أزرار الإعدادات حسب القيم المحفوظة
+  private fun refresh() {
+    singleBtn.text = if (prefs.single) "×1" else "×5"; tint(singleBtn, if (prefs.single) ON else OFF)
+    thickBtn.text = arrayOf("─", "━", "▬")[prefs.thick]
+    hapticBtn.text = if (prefs.haptic) "📳" else "🔕"; tint(hapticBtn, if (prefs.haptic) ON else OFF)
+  }
+
+  private fun savePos() { prefs.bx = lp.x + shift; prefs.by = lp.y }
 
   private fun circle(label: String, color: Int, click: () -> Unit) = TextView(ctx).apply {
     text = label; textSize = 18f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
@@ -92,11 +115,12 @@ class Bubble(
             if (!moved && hypot(dx, dy) > dp(8)) moved = true
             if (moved) { place(ox + dx.toInt(), oy + dy.toInt()); onMoved() }
           }
-          MotionEvent.ACTION_UP -> { if (!moved) toggle() else snap() }
+          MotionEvent.ACTION_UP -> { if (!moved) toggle() else { snap(); savePos() } }
         }
         return true
       }
     })
+    refresh()
   }
 
   private fun place(x: Int, y: Int) {
@@ -136,9 +160,10 @@ class Bubble(
     expanded = false
     lp.x = (lp.x + shift).coerceIn(0, max(0, sw - size)); shift = 0
     if (shown) wm.updateViewLayout(root, lp)
+    savePos()
   }
 
-  fun show() { if (!shown) { wm.addView(root, lp); shown = true } }
+  fun show() { if (!shown) { place(lp.x, lp.y); wm.addView(root, lp); shown = true } }
   fun hide() { if (shown) { runCatching { wm.removeView(root) }; shown = false } }
 
   fun setStatus(text: String, color: Int) { status.text = text; ring.setColor(color) }

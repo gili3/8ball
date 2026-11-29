@@ -71,8 +71,8 @@ class MainActivity : Activity() {
         }
       }
       else -> {
-        info.text = "اضغط ابدأ، وافق على مشاركة الشاشة (اختر «الشاشة بالكامل»)، ثم افتح لعبة البلياردو"
-        main.text = "ابدأ المساعد"
+        info.text = "اضغط ابدأ ووافق على مشاركة الشاشة (اختر «الشاشة بالكامل»)، وستُفتح اللعبة تلقائياً"
+        main.text = "ابدأ المساعد وافتح اللعبة"
         main.setOnClickListener {
           startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 7)
         }
@@ -85,8 +85,10 @@ class MainActivity : Activity() {
     if (r != 7) return
     if (c == RESULT_OK && d != null) {
       startForegroundService(Intent(this, AssistService::class.java).putExtra("c", c).putExtra("d", d))
-      Toast.makeText(this, "ظهر الزر العائم — افتح اللعبة", Toast.LENGTH_LONG).show()
-      moveTaskToBack(true)
+      // نفتح اللعبة مباشرة بعد الموافقة (أندرويد يطلب موافقة مشاركة الشاشة في كل تشغيل)
+      val g = packageManager.getLaunchIntentForPackage(gamePkg)
+      if (g != null) { Toast.makeText(this, "ظهر الزر العائم — جارٍ فتح اللعبة", Toast.LENGTH_SHORT).show(); startActivity(g) }
+      else { Toast.makeText(this, "ظهر الزر العائم — افتح اللعبة", Toast.LENGTH_LONG).show(); moveTaskToBack(true) }
     } else Toast.makeText(this, "لازم توافق على مشاركة الشاشة ليعمل المساعد", Toast.LENGTH_LONG).show()
   }
 }
