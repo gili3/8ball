@@ -1,9 +1,11 @@
 package com.gili.billiards
 import android.graphics.Color
+import android.graphics.Rect
 import kotlin.math.*
 
 class Shot(val cx: Float, val cy: Float, val gx: Float, val gy: Float, val tx: Float, val ty: Float,
            val px: Float, val py: Float, val r: Float, val cut: Float, val power: Int, val bx: Float, val by: Float)
+class Analysis(val shots: List<Shot>, val msg: String)
 private class B(val cx: Float, val cy: Float, val br: Float)
 private class Blob(val cells: IntArray, val cx: Float, val cy: Float, val d: Float, val round: Boolean)
 
@@ -18,23 +20,25 @@ object Analyzer {
   }
 
   // pix = شبكة بكسلات مصغّرة (كل S بكسل)، حجمها gw × gh
-  fun analyze(pix: IntArray, gw: Int, gh: Int): List<Shot> {
+  fun analyze(pix: IntArray, gw: Int, gh: Int, ex: Rect? = null): Analysis {
     // 1) لون الطاولة = أكثر لون تكراراً
     val hist = HashMap<Int, Int>()
     for (c in pix) { val k = key(c); hist[k] = (hist[k] ?: 0) + 1 }
-    val fk = hist.maxByOrNull { it.value }?.key ?: return emptyList()
+    val fk = hist.maxByOrNull { it.value }?.key ?: return Analysis(emptyList(), "لا أرى صورة الشاشة")
     var sr = 0L; var sg = 0L; var sb = 0L; var n = 0L
     for (c in pix) if (key(c) == fk) { sr += Color.red(c); sg += Color.green(c); sb += Color.blue(c); n++ }
-    if (n == 0L) return emptyList()
+    if (n == 0L) return Analysis(emptyList(), "لا أرى صورة الشاشة")
     val mr = (sr / n).toInt(); val mg = (sg / n).toInt(); val mb = (sb / n).toInt()
     val felt = BooleanArray(pix.size) { abs(Color.red(pix[it]) - mr) + abs(Color.green(pix[it]) - mg) + abs(Color.blue(pix[it]) - mb) < 70 }
+    // تجاهل مكان الزر العائم حتى لا يُحسب ككرة
+    if (ex != null) for (y in max(0, ex.top) until min(gh, ex.bottom)) for (x in max(0, ex.left) until min(gw, ex.right)) felt[y * gw + x] = true
     // 2) حدود الطاولة
     val rc = IntArray(gh); val cc = IntArray(gw)
     for (y in 0 until gh) for (x in 0 until gw) if (felt[y * gw + x]) { rc[y]++; cc[x]++ }
     val rm = rc.max(); val cm = cc.max()
     val y0 = rc.indexOfFirst { it > rm * 0.5 }; val y1 = rc.indexOfLast { it > rm * 0.5 }
     val x0 = cc.indexOfFirst { it > cm * 0.5 }; val x1 = cc.indexOfLast { it > cm * 0.5 }
-    if (x0 < 0 || y0 < 0 || x1 - x0 < 20 || y1 - y0 < 10) return emptyList()
+    if (x0 < 0 || y0 < 0 || x1 - x0 < 20 || y1 - y0 < 10) return Analysis(emptyList(), "لم أجد الطاولة — افتح اللعبة")
     val xm = (x0 + x1) / 2f
     val pk = listOf(
       x0.toFloat() to y0.toFloat(), x1.toFloat() to y0.toFloat(), x0.toFloat() to y1.toFloat(),
@@ -71,7 +75,7 @@ object Analyzer {
     }
     // 4) حجم الكرة = وسيط البقع المستديرة
     val ds = blobs.filter { it.round && !near(it.cx, it.cy) }.map { it.d }.sorted()
-    if (ds.isEmpty()) return emptyList()
+    if (ds.isEmpty()) return Analysis(emptyList(), "لم أجد كرات على الطاولة")
     val d = ds[ds.size / 2]
     val area = Math.PI.toFloat() * (d / 2) * (d / 2)
     val found = ArrayList<B>()
@@ -111,9 +115,9 @@ object Analyzer {
         for (c in b.cells) m[c] = false
       }
     }
-    if (found.size < 2) return emptyList()
+    if (found.size < 2) return Analysis(emptyList(), "لم أجد كرات كافية")
     val cue = found.maxByOrNull { it.br }!!
-    if (cue.br < 170) return emptyList()
+    if (cue.br < 170) return Analysis(emptyList(), "لم أجد الكرة البيضاء")
     val r = d * S / 2f; val W = ((x1 - x0) * S).toFloat()
     val lx = x0 * S + r; val hx = x1 * S - r; val ly = y0 * S + r; val hy = y1 * S - r
     val cx = cue.cx * S + S / 2f; val cy = cue.cy * S + S / 2f
@@ -160,6 +164,7 @@ object Analyzer {
         }
       }
     }
-    return out.sortedByDescending { it.first }.take(5).map { it.second }
+    val res = out.sortedByDescending { it.first }.take(5).map { it.second }
+    return Analysis(res, if (res.isEmpty()) "لا توجد ضربة واضحة" else "")
   }
 }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -16,8 +17,11 @@ import android.view.*
 import android.view.WindowManager.LayoutParams.*
 
 class AssistService : Service() {
+  companion object { @Volatile var running = false }
+
   private lateinit var wm: WindowManager
   private lateinit var view: OverlayView
+  private lateinit var bubble: Bubble
   private lateinit var nm: NotificationManager
   private lateinit var nb: Notification.Builder
   private var proj: MediaProjection? = null
@@ -28,6 +32,8 @@ class AssistService : Service() {
   private var last: IntArray? = null; private var lgw = 0; private var lgh = 0
   private var lastFrame = 0L; private var drawn = 0L
   private var done = true; private var busy = false; private var gen = 0
+  private var paused = false
+  private var msg = "جارٍ التحليل..."
   override fun onBind(i: Intent?): IBinder? = null
 
   private fun pi(a: String) = PendingIntent.getService(this, a.hashCode(), Intent(this, AssistService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE)
@@ -38,30 +44,40 @@ class AssistService : Service() {
 
   override fun onStartCommand(i: Intent?, f: Int, s: Int): Int {
     if (i == null || i.action == "stop") { stopSelf(); return START_NOT_STICKY }
-    if (i.action == "next") { if (::view.isInitialized) { view.idx++; view.invalidate(); note() }; return START_NOT_STICKY }
+    if (i.action == "next") { if (running) next(); return START_NOT_STICKY }
+    if (i.action == "toggle") { if (running) togglePause(); return START_NOT_STICKY }
     if (proj != null) return START_NOT_STICKY
     nm = getSystemService(NotificationManager::class.java)
     nm.createNotificationChannel(NotificationChannel("a", "المساعد", NotificationManager.IMPORTANCE_LOW))
     @Suppress("DEPRECATION")
-    nb = Notification.Builder(this, "a").setSmallIcon(android.R.drawable.ic_menu_compass).setContentTitle("مساعد البلياردو")
-      .setContentText("جارٍ التحليل...").setOnlyAlertOnce(true)
+    nb = Notification.Builder(this, "a").setSmallIcon(R.drawable.ic_stat).setContentTitle("مساعد بلياردو")
+      .setContentText(msg).setOnlyAlertOnce(true)
       .addAction(android.R.drawable.ic_media_next, "الضربة التالية", pi("next"))
       .addAction(android.R.drawable.ic_delete, "إيقاف", pi("stop"))
-    startForeground(1, nb.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+    if (Build.VERSION.SDK_INT >= 29) startForeground(1, nb.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+    else startForeground(1, nb.build())
     val t = token(i)
     if (t == null) { stopSelf(); return START_NOT_STICKY }
-    proj = getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("c", 0), t)
-    proj!!.registerCallback(object : MediaProjection.Callback() {
-      override fun onStop() { h.post { stopSelf() } }
-    }, h)
-    wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    view = OverlayView(this)
-    setupDisplay()
-    val lp = WindowManager.LayoutParams(-1, -1, TYPE_APPLICATION_OVERLAY,
-      FLAG_NOT_TOUCHABLE or FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
-    lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-    wm.addView(view, lp)
-    h.postDelayed(::tick, 800)
+    try {
+      proj = getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("c", 0), t)
+      proj!!.registerCallback(object : MediaProjection.Callback() {
+        override fun onStop() { h.post { stopSelf() } }
+      }, h)
+      wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+      view = OverlayView(this)
+      val lp = WindowManager.LayoutParams(-1, -1, TYPE_APPLICATION_OVERLAY,
+        FLAG_NOT_TOUCHABLE or FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
+      lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      wm.addView(view, lp)
+      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { ignoreFrames() })
+      bubble.show()
+      setupDisplay()
+      running = true
+      status(msg, Bubble.AMBER)
+      h.postDelayed(::tick, 800)
+    } catch (e: Throwable) {
+      stopSelf()
+    }
     return START_NOT_STICKY
   }
 
@@ -75,21 +91,48 @@ class AssistService : Service() {
   private fun setupDisplay() {
     val (nw, nh) = size(); w = nw; sh = nh
     val dpi = resources.displayMetrics.densityDpi
-    reader?.close()
-    reader = ImageReader.newInstance(w, sh, PixelFormat.RGBA_8888, 2)
-    if (vd == null) vd = proj!!.createVirtualDisplay("v", w, sh, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, null)
-    else { vd!!.resize(w, sh, dpi); vd!!.surface = reader!!.surface }
+    val old = reader
+    val nr = ImageReader.newInstance(w, sh, PixelFormat.RGBA_8888, 2)
+    reader = nr
+    if (vd == null) vd = proj!!.createVirtualDisplay("v", w, sh, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, nr.surface, null, null)
+    else { vd!!.resize(w, sh, dpi); vd!!.surface = nr.surface }
+    old?.close()
     last = null; done = true; gen++
     view.shots = emptyList(); view.invalidate()
   }
 
-  private fun note() {
+  // تجاهل الإطارات الناتجة عن تحريك الزر أو رسمنا نحن
+  private fun ignoreFrames() { drawn = SystemClock.uptimeMillis() }
+
+  private fun status(t: String, color: Int) {
+    msg = t
+    if (::bubble.isInitialized) bubble.setStatus(t, color)
+    if (::nm.isInitialized) nm.notify(1, nb.setContentText(t).build())
+  }
+
+  private fun describe(): Pair<String, Int> {
     val s = view.shots
-    val t = if (s.isEmpty()) "جارٍ التحليل..." else {
-      val k = view.idx % s.size; val x = s[k]
-      "ضربة ${k + 1}/${s.size} | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد")
+    if (s.isEmpty()) return msg to Bubble.AMBER
+    val k = view.idx % s.size; val x = s[k]
+    return ("ضربة ${k + 1}/${s.size} | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد")) to Bubble.GREEN
+  }
+
+  private fun next() {
+    if (view.shots.isEmpty()) return
+    view.idx++; view.invalidate(); ignoreFrames()
+    val (t, c) = describe(); status(t, c)
+  }
+
+  private fun togglePause() {
+    paused = !paused
+    bubble.setPaused(paused)
+    if (paused) {
+      view.shots = emptyList(); view.invalidate(); ignoreFrames()
+      status("متوقف مؤقتاً", Bubble.GRAY)
+    } else {
+      done = last == null; lastFrame = 0L
+      status("جارٍ التحليل...", Bubble.AMBER)
     }
-    nm.notify(1, nb.setContentText(t).build())
   }
 
   // الرسم يختفي فقط عند تغير شاشة اللعبة، ويظهر بعد ما تهدأ الكرات
@@ -101,7 +144,7 @@ class AssistService : Service() {
       val img = reader?.acquireLatestImage()
       if (img != null) {
         try {
-          if (now - drawn > 900) { // تجاهل الإطارات الناتجة عن رسمنا نحن
+          if (now - drawn > 900) {
             val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride
             val S = Analyzer.S; val gw = w / S; val gh = sh / S
             val arr = IntArray(gw * gh)
@@ -113,18 +156,23 @@ class AssistService : Service() {
               }
             }
             last = arr; lgw = gw; lgh = gh; lastFrame = now; done = false; gen++
-            if (view.shots.isNotEmpty()) { view.shots = emptyList(); view.invalidate(); note() }
+            if (view.shots.isNotEmpty()) { view.shots = emptyList(); view.invalidate() }
+            if (!paused) status("جارٍ التحليل...", Bubble.AMBER)
           }
         } finally { img.close() }
-      } else if (!done && !busy && last != null && now - lastFrame > 500) {
+      } else if (!paused && !done && !busy && last != null && now - lastFrame > 500) {
         done = true; busy = true
         val a = last!!; val g = gen; val gw = lgw; val gh = lgh
+        val r0 = bubble.screenRect(); val S = Analyzer.S
+        val ex = Rect(r0.left / S - 1, r0.top / S - 1, r0.right / S + 2, r0.bottom / S + 2)
         Thread {
-          val r: List<Shot> = try { Analyzer.analyze(a, gw, gh) } catch (e: Throwable) { emptyList() }
+          val r: Analysis = try { Analyzer.analyze(a, gw, gh, ex) } catch (e: Throwable) { Analysis(emptyList(), "تعذّر التحليل") }
           h.post {
             busy = false
-            if (g == gen) { view.shots = r; view.idx = 0; view.invalidate(); drawn = SystemClock.uptimeMillis(); note() }
-            else done = false
+            if (g == gen && !paused) {
+              view.shots = r.shots; view.idx = 0; view.invalidate(); drawn = SystemClock.uptimeMillis()
+              if (r.shots.isEmpty()) status(r.msg, Bubble.AMBER) else { val (t, c) = describe(); status(t, c) }
+            } else if (g != gen) done = false
           }
         }.start()
       }
@@ -133,7 +181,9 @@ class AssistService : Service() {
   }
 
   override fun onDestroy() {
+    running = false
     h.removeCallbacksAndMessages(null)
+    if (::bubble.isInitialized) bubble.hide()
     if (::view.isInitialized) runCatching { wm.removeView(view) }
     vd?.release(); reader?.close(); proj?.stop()
     super.onDestroy()
