@@ -72,15 +72,10 @@ class Bubble(
     background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(0xE60B2A1D.toInt()) }
     setPadding(dp(6), dp(6), dp(6), dp(6))
     addView(status)
+    // فقط: اختيار الكرة (مصمتة/مخططة/8) • معايرة تلقائية • تحليل الخصم • خروج
     addView(LinearLayout(ctx).apply {
       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-      addView(solidBtn); addView(stripeBtn); addView(eightBtn); addView(panelBtn); addView(modeBtn); addView(turnBtn)
-    })
-    addView(LinearLayout(ctx).apply {
-      orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-      addView(pauseBtn)
-      addView(circle("⏭", 0xFF3B7A57.toInt()) { onNext() })
-      addView(fixBtn); addView(calibBtn); addView(shotBtn)
+      addView(solidBtn); addView(stripeBtn); addView(eightBtn); addView(modeBtn); addView(turnBtn)
       addView(circle("✕", 0xFFC0392B.toInt()) { onClose() })
     })
   }

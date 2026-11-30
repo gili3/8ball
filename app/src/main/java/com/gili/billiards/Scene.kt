@@ -6,6 +6,7 @@ class Pk(val x: Float, val y: Float, val ax: Float, val ay: Float, val minQ: Flo
 
 // كرة متتبَّعة بهوية ثابتة بين التحليلات (بدل إعادة بناء المشهد كل مرة)
 class Track(val id: Int, var x: Float, var y: Float, var type: Int, var sc: Float) {
+  var n = 1             // عدد القراءات المتوسَّطة لموضع ساكن (تنعيم المركز)
   var seen = 1          // عدد مرات الرؤية المتتالية (للتأكد قبل الإضافة)
   var missed = 0        // عدد التحليلات المتتالية التي غابت فيها
   var confirmed = false
@@ -67,8 +68,8 @@ class Scene {
       if (tDone[p.ti] || used[p.di]) continue
       val t = tracks[p.ti]; val b = det[p.di]
       // كرة ساكنة: نقبل قفزة صغيرة فقط كضجيج؛ كرة تحرّكت فعلاً تُحدَّث
-      if (p.d > tol) { t.x = b.x; t.y = b.y; changed = true; movedN++ }
-      else if (p.d > 0.12f * rr) { t.x = 0.5f * (t.x + b.x); t.y = 0.5f * (t.y + b.y) }
+      if (p.d > tol) { t.x = b.x; t.y = b.y; changed = true; movedN++; t.n = 1 }
+      else { t.n = min(t.n + 1, 8); t.x += (b.x - t.x) / t.n; t.y += (b.y - t.y) / t.n }
       if (b.type != t.type) {
         // لا نبدّل نوعاً مصنَّفاً بنوع مجهول؛ ونبدّل فقط إن تكرر
         if (b.type != Analyzer.T_UNKNOWN || t.type == Analyzer.T_UNKNOWN) { t.type = b.type; changed = true }

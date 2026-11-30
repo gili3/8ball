@@ -21,7 +21,8 @@ class AimRes(val path: FloatArray, val bounces: FloatArray, val gx: Float, val g
 // aim = زاوية خط التصويب الذي تعرضه اللعبة (راديان) أو NaN إن لم يُوجد
 class Analysis(val msg: String, val pts: FloatArray = FloatArray(0), val r: Float = 0f,
                val balls: List<Ball> = emptyList(), val cue: Ball? = null, val aim: Float = Float.NaN,
-               val unknown: Int = 0, val calUsed: Calib? = null, val pk: List<Pk> = emptyList())
+               val unknown: Int = 0, val calUsed: Calib? = null, val pk: List<Pk> = emptyList(),
+               val eSample: Float = Float.NaN)
 // نسخة بالدقة الكاملة من إطار الشاشة (RGBA)
 class Full(val raw: ByteArray, val rs: Int, val ps: Int, val w: Int, val h: Int, val idx: Int) {
   fun px(x: Int, y: Int): Int {
@@ -273,15 +274,24 @@ object Analyzer {
     val pts = FloatArray(balls.size * 2)
     for ((k, b) in balls.withIndex()) { pts[2 * k] = b.x; pts[2 * k + 1] = b.y }
     // قراءة خط التصويب الذي ترسمه اللعبة (من البيضاء فقط)
-    val aim = Float.NaN   // الخطوط ثابتة: لا نقرأ خط اللعبة الحيّ، فلا يتأثر الرسم بتحريك العصا
+    val aim = if (full != null && cue != null) readAim(full, cue.x, cue.y, r, bL, bT, bR, bB, aimHint) else Float.NaN
     val unk = balls.count { it !== cue && it.type == T_UNKNOWN }
-    return Analysis(if (cue == null) "لم أجد الكرة البيضاء" else "", pts, r, balls, cue, aim, unk, cal, pockets.map { Pk(it.x, it.y, it.ax, it.ay, it.minQ) })
+    // تجربة فيزياء: إن ارتدّ خط اللعبة عن جدار قبل أي كرة، نقيس ميل الساق المنعكسة ونستخرج معامل الارتداد
+    var eS = Float.NaN
+    if (full != null && cue != null && !aim.isNaN()) {
+      val oth = balls.filter { it !== cue }
+      val lx = bL + r; val hx = bR - r; val ly = bT + r; val hy = bB - r
+      val ar = Planner.buildAim(aim.toDouble(), cue.x, cue.y, oth, lx, hx, ly, hy, r, pockets.map { it.x to it.y })
+      eS = bounceE(full, ar, r, lx, hx, ly, hy, bL, bT, bR, bB)
+    }
+    return Analysis(if (cue == null) "لم أجد الكرة البيضاء" else "", pts, r, balls, cue, aim, unk, cal, pockets.map { Pk(it.x, it.y, it.ax, it.ay, it.minQ) }, eS)
   }
 
   // ---------- معايرة تلقائية ----------
   // حواف القماش بدقة بكسل: من داخل القماش نمشي للخارج على 16 خطاً حتى أول لون مختلف، ونأخذ الوسيط (يتجاهل الكرات).
   // الجيوب: موضع هندسي مبدئي عند الزوايا ومنتصف الطول، ثم وسيط البكسلات السوداء القريبة منه.
   private fun autoCalib(f: Full, felt: BooleanArray, gw: Int, gh: Int, ax0: Int, ay0: Int, ax1: Int, ay1: Int): Calib? {
+    TableCalibrator.verify(f, f.w, f.h)?.let { return it }   // تخطيط اللعبة المعروف: دقيق ومستقر
     if (ax0 < 0 || ay0 < 0 || ax1 - ax0 < 20 || ay1 - ay0 < 10) return null
     val asp = (ax1 - ax0).toFloat() / (ay1 - ay0)
     if (asp < 1.4f || asp > 2.7f) return null
@@ -362,14 +372,12 @@ object Analyzer {
       }
       pk[2 * k] = qx; pk[2 * k + 1] = qy
     }
-    // جيوب الوسط (1,4): كانت تنحرف للخارج لأن حولها خشب داكن؛ نحسبها من الزوايا الجيدة:
-    // x = منتصف الزوايا، y = متوسط y الزوايا مُزاحاً للخارج (قيس من اللقطات: ≈0.85 نق للأعلى، ≈0.65 نق للأسفل)
-    val midX = (pk[0] + pk[4] + pk[6] + pk[10]) / 4f
-    val topY = (pk[1] + pk[5]) / 2f - 0.85f * rE
-    val botY = (pk[7] + pk[11]) / 2f + 0.65f * rE
-    pk[2] = midX; pk[3] = topY
-    pk[8] = midX; pk[9] = botY
-    return Calib(f.w, f.h, pk, eL, eT, eR, eB)
+    // الحدود والجيوب الوسطى تُشتق من الزوايا الأربع بنسب الطاولة الثابتة (الكشف المباشر كان ينحرف للخارج ≈30 بكسل)
+    val xL = (pk[0] + pk[6]) / 2f; val xR = (pk[4] + pk[10]) / 2f
+    var yT = (pk[1] + pk[5]) / 2f; var yB = (pk[7] + pk[11]) / 2f
+    val eyp = (xR - xL) * TableCalibrator.TABLE_AR           // الارتفاع المتوقع من نسبة الأبعاد
+    if (abs((yB - yT) - eyp) > 0.02f * (xR - xL)) { val c = (yT + yB) / 2f; yT = c - eyp / 2f; yB = c + eyp / 2f }
+    return TableCalibrator.fromCorners(f.w, f.h, xL, xR, yT, yB)
   }
 
   // ---------- ملاءمة دائرة (Kåsa) ----------
@@ -516,6 +524,64 @@ object Analyzer {
     }
     var sa = 0.0; var cnt = 0
     for (i in la.indices) if (ll[i] >= 0.97f * mxl) { sa += la[i]; cnt++ }
-    return if (cnt == 0) bestA.toFloat() else (sa / cnt).toFloat()
+    val a0 = if (cnt == 0) bestA else sa / cnt
+    return refineAim(f, cx, cy, r, a0, bL, bT, bR, bB).toFloat()
+  }
+
+  // ملاءمة خط مستقيم (انحدار) على مراكز بكسلات الخط الأبيض عرضياً → زاوية أدق من المسح بالزوايا
+  private fun refineAim(f: Full, cx: Float, cy: Float, r: Float, a0: Double, bL: Float, bT: Float, bR: Float, bB: Float): Double {
+    val dx = cos(a0).toFloat(); val dy = sin(a0).toFloat(); val nx = -dy; val ny = dx
+    var sd = 0.0; var ss = 0.0; var sdd = 0.0; var sds = 0.0; var n = 0
+    var d = 1.6f * r
+    while (d < 16f * r) {
+      val x = cx + dx * d; val y = cy + dy * d
+      if (x < bL || x > bR || y < bT || y > bB) break
+      var sw = 0f; var sp = 0f; var s = -0.5f * r
+      while (s <= 0.5f * r) { if (bright(f, x + nx * s, y + ny * s)) { sw += 1f; sp += s }; s += 1f }
+      if (sw >= 1f && sw <= 7f) { val c = (sp / sw).toDouble(); sd += d; ss += c; sdd += d.toDouble() * d; sds += d * c; n++ }
+      d += 3f
+    }
+    if (n < 12) return a0
+    val den = n * sdd - sd * sd
+    if (abs(den) < 1e-6) return a0
+    val slope = (n * sds - sd * ss) / den
+    if (abs(slope) > 0.02) return a0
+    return a0 + atan(slope)
+  }
+
+  // معامل ارتداد الجدار من خط اللعبة نفسه: نمسح الساق المنعكسة ونقارن ميلها بالساق الواردة (NaN إن لم تصلح العيّنة)
+  private fun bounceE(f: Full, ar: AimRes, r: Float, lx: Float, hx: Float, ly: Float, hy: Float,
+                      bL: Float, bT: Float, bR: Float, bB: Float): Float {
+    if (ar.path.size < 4 || ar.bounces.size < 3) return Float.NaN
+    val px = ar.bounces[0]; val py = ar.bounces[1]
+    if (hypot(ar.path[2] - px, ar.path[3] - py) > 1f) return Float.NaN     // اصطدام بكرة قبل الجدار
+    val ux = px - ar.path[0]; val uy = py - ar.path[1]; val ul = hypot(ux, uy)
+    if (ul < 3f * r) return Float.NaN
+    val ix = ux / ul; val iy = uy / ul
+    val hitX = abs(px - lx) < 1.5f || abs(px - hx) < 1.5f
+    val hitY = abs(py - ly) < 1.5f || abs(py - hy) < 1.5f
+    if (hitX == hitY) return Float.NaN                                       // زاوية/غير واضح
+    val th = Math.toDegrees(if (hitX) atan2(abs(iy), abs(ix)).toDouble() else atan2(abs(ix), abs(iy)).toDouble())
+    if (th < 15.0 || th > 70.0) return Float.NaN                             // زاوية سقوط مناسبة للقياس
+    val e0 = Physics.eN
+    val ox = if (hitX) -ix * e0 else ix; val oy = if (hitY) -iy * e0 else iy
+    val a0 = atan2(oy, ox).toDouble()
+    var best = 0f; var bestA = a0
+    for (k in -80..80) {
+      val a = a0 + k * 0.25 * PI / 180
+      val l = aimRun(f, px, py, r, a, bL, bT, bR, bB)
+      if (l > best) { best = l; bestA = a }
+    }
+    if (best < 5f * r) return Float.NaN
+    var sa = 0.0; var cnt = 0
+    for (j in -10..10) {
+      val a = bestA + j * 0.05 * PI / 180
+      if (aimRun(f, px, py, r, a, bL, bT, bR, bB) >= 0.97f * best) { sa += a; cnt++ }
+    }
+    val m = if (cnt == 0) bestA else sa / cnt
+    val mx = cos(m).toFloat(); val my = sin(m).toFloat()
+    if (hitX && (mx * ix > 0f || abs(my) < 0.15f)) return Float.NaN
+    if (hitY && (my * iy > 0f || abs(mx) < 0.15f)) return Float.NaN
+    return if (hitX) (abs(mx) / abs(my)) / (abs(ix) / abs(iy)) else (abs(my) / abs(mx)) / (abs(iy) / abs(ix))
   }
 }

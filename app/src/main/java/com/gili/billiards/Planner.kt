@@ -21,6 +21,20 @@ object Planner {
 
   fun balls(sc: Scene): List<Ball> = sc.tracks.filter { it.confirmed }.map { Ball(it.x, it.y, sc.r, it.type, it.sc) }
 
+  // هل يبلغ مركز الكرة المنطلق من (sx,sy) نحو نقطة الجيب (px,py) فمَّ الجيب قبل أن يخرج من مستطيل مراكز الكرات؟
+  // نقطة خروجه من المستطيل (أي لحظة ملامسة الحافة) يجب ألا تبعد عن الجيب أكثر من Geo.POCKET_REACH×r — نفس معيار Geo.trace.
+  fun reachesMouth(sx: Float, sy: Float, px: Float, py: Float, lx: Float, hx: Float, ly: Float, hy: Float, r: Float): Boolean {
+    val dx = px - sx; val dy = py - sy; val dl = hypot(dx, dy)
+    if (dl < 1e-3f) return true
+    val ux = dx / dl; val uy = dy / dl
+    var t = Float.MAX_VALUE
+    if (ux > 1e-6f) t = min(t, (hx - sx) / ux) else if (ux < -1e-6f) t = min(t, (lx - sx) / ux)
+    if (uy > 1e-6f) t = min(t, (hy - sy) / uy) else if (uy < -1e-6f) t = min(t, (ly - sy) / uy)
+    if (t < 0f) t = 0f
+    if (t >= dl) return true
+    return hypot(px - (sx + ux * t), py - (sy + uy * t)) <= Geo.POCKET_REACH * r
+  }
+
   // يعيد حساب الضربات + خط التصويب، ويُبقي الاختيار الحالي إن بقيت الضربة صالحة
   fun replan(sc: Scene, now: Long) {
     val cue = sc.cue()
@@ -30,15 +44,21 @@ object Planner {
     val others = sc.tracks.filter { it.confirmed && it.id != cue.id }
     val lx = sc.lx; val hx = sc.hx; val ly = sc.ly; val hy = sc.hy
     val out = ArrayList<Pair<Float, Shot>>()
+    val e = Physics.eN
     for (t in targets(sc)) {
       val tx = t.x; val ty = t.y
-      for ((pi, p) in sc.pockets.withIndex()) {
+      for ((pi, p0) in sc.pockets.withIndex()) {
+       // نجرّب خمس نقاط عرضية داخل فم الجيب (لا مركزه فقط) ونُبقي الأفضل لكل (هدف+جيب+جدار)
+       val lat = if (pi % 3 == 1) 0.40f * r else 0.55f * r
+       for (oi in -2..2) {
+        val off = oi * 0.5f
+        val p = Pk(p0.x - p0.ay * lat * off, p0.y + p0.ax * lat * off, p0.ax, p0.ay, p0.minQ)
         for (wl in 0..4) {
           var ax = p.x; var ay = p.y
-          if (wl == 1) ax = 2 * lx - p.x
-          if (wl == 2) ax = 2 * hx - p.x
-          if (wl == 3) ay = 2 * ly - p.y
-          if (wl == 4) ay = 2 * hy - p.y
+          if (wl == 1) ax = Physics.unfold(p.x, lx, e)
+          if (wl == 2) ax = Physics.unfold(p.x, hx, e)
+          if (wl == 3) ay = Physics.unfold(p.y, ly, e)
+          if (wl == 4) ay = Physics.unfold(p.y, hy, e)
           val dl = hypot(ax - tx, ay - ty); if (dl < 1f) continue
           val ux = (ax - tx) / dl; val uy = (ay - ty) / dl
           var bx = Float.NaN; var by = Float.NaN
@@ -54,6 +74,8 @@ object Planner {
           val el = hypot(ex1, ey1); if (el < 1f) continue
           val q = (ex1 / el) * p.ax + (ey1 / el) * p.ay
           if (q < p.minQ) continue
+          // الخط يجب أن يبلغ فم الجيب قبل أن يصطدم بالجدار (دخول ضحل جداً يرتطم بالحافة بعيداً عن الجيب)
+          if (!reachesMouth(if (wl == 0) tx else bx, if (wl == 0) ty else by, p.x, p.y, lx, hx, ly, hy, r)) continue
           val gx = tx - ux * 2 * r; val gy = ty - uy * 2 * r
           if (gx < lx || gx > hx || gy < ly || gy > hy) continue
           val vl = hypot(gx - cx, gy - cy); if (vl < 1f) continue
@@ -68,14 +90,20 @@ object Planner {
             if (hit) { ok = false; break }
           }
           if (!ok) continue
-          val sco = cos * 2 - (vl + dl) / W - (if (wl > 0) 0.6f else 0f) + 0.5f * q
+          val sco = cos * 2 - (vl + dl) / W - (if (wl > 0) 0.6f else 0f) + 0.5f * q - 0.12f * abs(off)
           val pw = (30 + 70 * (vl + dl) / (1.5f * W) + (if (wl > 0) 10 else 0)).toInt().coerceIn(20, 100)
           val s = Shot(cx, cy, gx, gy, tx, ty, p.x, p.y, r,
             Math.toDegrees(acos(cos.toDouble().coerceIn(-1.0, 1.0))).toFloat(), pw, bx, by)
           s.key = shotKey(t.id, pi, wl); s.pocketIdx = pi
           out.add(sco to s)
         }
+       }
       }
+    }
+    run {
+      val best = HashMap<Int, Pair<Float, Shot>>()
+      for (c in out) { val k = c.second.key; val b = best[k]; if (b == null || c.first > b.first) best[k] = c }
+      out.clear(); out.addAll(best.values)
     }
     // ضربة الجدار (ارتداد) تُعرض فقط إن لم توجد أي ضربة مباشرة
     val direct = out.filter { it.second.bx.isNaN() }

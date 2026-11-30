@@ -62,6 +62,10 @@ class AssistService : Service() {
   private var prevSmall: IntArray? = null; private var changedSince = true; @Volatile private var lastMs = 0L
   private var settleAt = 0L; private var pendingReplan = false; private var planAt = 0L
   private var pendingAim = Float.NaN; private var pendingAimAt = 0L
+  private val calLock = CalLock()          // قفل المعايرة التلقائية (وسيط عدة إطارات)
+  private val rSamples = ArrayList<Float>(); private var rLocked = 0f   // قفل نصف قطر الكرة
+  private var tableModel: TableModel? = null              // آخر نموذج طاولة متسق (للتشخيص)
+  private var lastLearn = 0L
   private var note = ""                     // ملاحظة تُضاف للحالة (كرات غير مصنّفة)
   override fun onBind(i: Intent?): IBinder? = null
 
@@ -76,6 +80,7 @@ class AssistService : Service() {
     if (i.action == "next") { if (running) next(); return START_NOT_STICKY }
     if (i.action == "toggle") { if (running) togglePause(); return START_NOT_STICKY }
     if (proj != null) return START_NOT_STICKY
+    Physics.eN = prefs.eN
     nm = getSystemService(NotificationManager::class.java)
     nm.createNotificationChannel(NotificationChannel("a", "المساعد", NotificationManager.IMPORTANCE_LOW))
     @Suppress("DEPRECATION")
@@ -104,7 +109,6 @@ class AssistService : Service() {
       bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); val (t, c) = describe(); status(t, c) }, { toggleCalib() }, { startFix() }, { togglePanel() }, { toggleMode() }, { captureDebug() }, { toggleTurn() })
       bubble.show()
       applySettings()
-      if (prefs.panelOn) panel.show()
       setupDisplay()
       running = true
       status(msg, Bubble.AMBER)
@@ -134,6 +138,7 @@ class AssistService : Service() {
     last = null; rawCur = -1; gen++
     // تغيّر اتجاه الشاشة يغيّر كل الإحداثيات، فهنا فقط نعيد ضبط المشهد
     scene.clearAll(); overrides.clear(); showTable = true; failStreak = 0
+    calLock.reset(); rSamples.clear(); rLocked = 0f; tableModel = null
     if (::panel.isInitialized) panel.clamp()
     refreshViews()
   }
@@ -267,7 +272,7 @@ class AssistService : Service() {
         if (panel.isShown()) { val r1 = panel.rect(); ex.add(Rect(r1.left / S - 1, r1.top / S - 1, r1.right / S + 2, r1.bottom / S + 2)) }
         val fi = rawCur; rawInUse = fi
         val fr = Full(raws[fi]!!, rawRs, rawPs, rawW, rawH, fi)
-        val cal = prefs.calib(w, sh); val grp = prefs.group; val ovs = ArrayList(overrides)
+        val cal = prefs.calib(w, sh) ?: (if (prefs.autoCal) calLock.locked else null); val grp = prefs.group; val ovs = ArrayList(overrides)
         val hint = scene.cue()?.let { it.x to it.y }
         val ah = if (scene.aimIsLive) scene.aimAngle else Float.NaN
         Thread {
@@ -306,12 +311,22 @@ class AssistService : Service() {
         h.postDelayed({ view.invalidate() }, 3600)
       }
     }
+    if (prefs.autoCal && prefs.calibStr == null && calLock.locked == null) calLock.add(cu)
+    // نموذج الطاولة الموحَّد: يتحقق من اتساق الحدود/الجيوب/نصف القطر ويصحّح التذبذب الصغير (جيوب متناظرة، نصف قطر ضمن المتوقع)
+    val model = TableModel.build(cu, r.pk, stableR(r.r, cu))
+    tableModel = model
+    val rr = model.r
     val v0 = scene.version
-    scene.setTable(cu, r.pk, r.r)
-    scene.merge(r.balls, r.cue, r.r, true)
+    scene.setTable(model.cal, model.pockets, rr)
+    scene.merge(r.balls, r.cue, rr, true)
     // ضربة حقيقية (كرتان أو أكثر تحرّكتا دفعة واحدة): تصحيحات 🛠 القديمة لم تعد صالحة
     if (scene.moved >= 2 && overrides.isNotEmpty()) overrides.clear()
     scene.unknown = r.unknown
+    // تجارب الفيزياء: عيّنة معامل ارتداد من خط اللعبة (كرات ساكنة، مرة كل 0.7 ث)
+    if (!r.eSample.isNaN() && !scene.frozen && moved0(scene) && now - lastLearn > 700) {
+      lastLearn = now
+      if (Physics.addEsample(r.eSample)) { prefs.eN = Physics.eN; pendingReplan = true }
+    }
     scene.lastUpdate = now
     // خط اتجاه البيضاء: الحي من اللعبة، وإلا نحتفظ بآخر زاوية 2.5 ثانية، وإلا يُرسم الاتجاه المقترح — لا يغيب أبداً
     if (!r.aim.isNaN()) {
@@ -320,6 +335,7 @@ class AssistService : Service() {
       else {
         val d = angDiff(r.aim, old)
         if (d < 0.12) scene.aimAt = now                      // ضجيج صغير: نُبقي الزاوية المستقرة
+        else if (d < 1.5) { scene.aimAngle = old + 0.6f * sdiff(r.aim, old); scene.aimAt = now; pendingAim = Float.NaN }   // تنعيم بين الإطارات
         else if (d <= 25) { scene.aimAngle = r.aim; scene.aimAt = now; pendingAim = Float.NaN }
         else if (!pendingAim.isNaN() && now - pendingAimAt < 1500 && angDiff(r.aim, pendingAim) < 3.0) { scene.aimAngle = r.aim; scene.aimAt = now; pendingAim = Float.NaN }
         else { pendingAim = r.aim; pendingAimAt = now }      // قفزة كبيرة: لا نقبلها إلا إن تكررت
@@ -373,6 +389,26 @@ class AssistService : Service() {
       if (d > 60 && ++n >= 12) return true
     }
     return false
+  }
+
+  private fun moved0(s: Scene) = s.moved == 0
+
+  private fun sdiff(a: Float, b: Float): Float {
+    val two = (2 * Math.PI).toFloat(); var d = a - b
+    while (d > Math.PI) d -= two
+    while (d < -Math.PI) d += two
+    return d
+  }
+
+  // نصف قطر الكرة: وسيط 7 قياسات ضمن المتوقع من عرض الطاولة، ثم يُقفل (لا يتذبذب)
+  private fun stableR(rm: Float, cal: Calib): Float {
+    if (rLocked > 0f) return rLocked
+    val exp = (cal.r - cal.l) * TableCalibrator.BALL_R_RATIO
+    if (rm > 0f && rm >= 0.8f * exp && rm <= 1.25f * exp) {
+      rSamples.add(rm); if (rSamples.size > 12) rSamples.removeAt(0)
+      if (rSamples.size >= 7) { val s = rSamples.sorted(); rLocked = s[s.size / 2]; return rLocked }
+    }
+    return rm
   }
 
   private fun angDiff(a: Float, b: Float): Double {
@@ -432,7 +468,7 @@ class AssistService : Service() {
     val mode = if (prefs.calibStr != null) "manual" else if (prefs.autoCal) "auto" else "fixed"
     val info = "mode=$mode r=${"%.1f".format(r)} balls=${tr.size} shots=${scene.shots.size} aim=" +
       (if (scene.aimAngle.isNaN()) "none" else "%.2f".format(Math.toDegrees(scene.aimAngle.toDouble()))) + (if (scene.aimIsLive) " live" else " saved") +
-      " turn=" + (if (opponentTurn) "opp" else "me/unknown") + " frozen=${scene.frozen} ms=$lastMs manual=${scene.manualTarget}"
+      " turn=" + (if (opponentTurn) "opp" else "me/unknown") + " frozen=${scene.frozen} ms=$lastMs manual=${scene.manualTarget} lock=${calLock.locked != null} rl=${"%.1f".format(rLocked)} cal=[${tableModel?.report ?: "none"}] e=${"%.3f".format(Physics.eN)}/${Physics.sampleCount}"
     val ts = System.currentTimeMillis()
     Thread {
       try {
@@ -515,7 +551,7 @@ class AssistService : Service() {
     prefs.autoCal = !prefs.autoCal
     val manual = prefs.calibStr != null
     Toast.makeText(this, (if (prefs.autoCal) "المعايرة التلقائية 🔍" else "المعايرة الثابتة 📌") + (if (manual) " (المعايرة اليدوية ما زالت فعّالة — اضغط 🎯 لإلغائها)" else ""), Toast.LENGTH_LONG).show()
-    showTable = true; resetScene(); lastAnalysis = 0L
+    showTable = true; resetScene(); lastAnalysis = 0L; calLock.reset(); rSamples.clear(); rLocked = 0f; tableModel = null
     bubble.update()
   }
 
@@ -524,7 +560,7 @@ class AssistService : Service() {
     if (prefs.calibStr != null) {
       prefs.calibStr = null
       Toast.makeText(this, if (prefs.autoCal) "عادت المعايرة التلقائية" else "عادت المعايرة الثابتة", Toast.LENGTH_SHORT).show()
-      showTable = true; resetScene(); lastAnalysis = 0L
+      showTable = true; resetScene(); lastAnalysis = 0L; calLock.reset(); rSamples.clear(); rLocked = 0f; tableModel = null
       bubble.update()
     } else startCalibration()
   }

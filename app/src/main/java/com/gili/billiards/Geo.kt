@@ -6,6 +6,7 @@ import kotlin.math.*
 class RayRes(val pts: ArrayList<Float>, val hit: Ball?, val gx: Float, val gy: Float, val bnc: ArrayList<Float>, val pocket: Boolean)
 
 object Geo {
+  const val POCKET_REACH = 4.5f   // أقصى امتداد (×نصف القطر) بعد حد مراكز الكرات عند فحص دخول الجيب
   fun seg(x: Float, y: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
     val dx = bx - ax; val dy = by - ay; val l = dx * dx + dy * dy
     val t = if (l == 0f) 0f else (((x - ax) * dx + (y - ay) * dy) / l).coerceIn(0f, 1f)
@@ -50,8 +51,9 @@ object Geo {
       if (tw > 1e7f) return RayRes(pts, null, Float.NaN, Float.NaN, bnc, false)
       val ballFirst = hb != null && tb <= tw
       val tEnd = if (ballFirst) tb else tw
-      // الجيوب: مركز الجيب خلف حد مركز الكرة، فنمدّ المقطع r بعد الجدار
-      val ext = if (ballFirst) 0f else r
+      // الجيوب: مركز الجيب خلف حد مركز الكرة بنحو 2.6r (الأوسط) وحتى ~3.5r (زاوية بميل قطري)، لذا نمدّ المقطع POCKET_REACH×r
+      // بعد الجدار ليبلغ عمق الجيب. السقف يمنع احتساب ارتداد بعيد عن فم الجيب كدخول (التسامح الجانبي 1.25r كما كان).
+      val ext = if (ballFirst) 0f else POCKET_REACH * r
       val ex = x + ux * (tEnd + ext); val ey = y + uy * (tEnd + ext)
       var pi = -1; var pd = 1.25f * r
       for ((k, p) in pk.withIndex()) {
@@ -73,8 +75,10 @@ object Geo {
       val hitX = twx <= twy; val hitY = twy <= twx
       val deg = if (hitX) atan2(abs(uy), abs(ux)) else atan2(abs(ux), abs(uy))
       bnc.add(x); bnc.add(y); bnc.add(Math.toDegrees(deg.toDouble()).toFloat())
-      if (hitX) ux = -ux
-      if (hitY) uy = -uy
+      val e = Physics.eN
+      if (hitX) ux = -ux * e
+      if (hitY) uy = -uy * e
+      val nl2 = hypot(ux, uy); ux /= nl2; uy /= nl2
       nb++
     }
   }

@@ -4,8 +4,9 @@ import android.graphics.*
 import android.view.View
 
 // طبقة الرسم فوق اللعبة — خطان فقط، ثابتان (يتغيّران بعد الضرب فقط):
-// (1) أبيض: من الكرة البيضاء بالاتجاه المقترح حتى آخر نقطة ارتطام
-// (2) أخضر: من الكرة الهدف إلى الجيب (مباشر، أو بارتداد إن لم يوجد مباشر)
+// (1) أبيض حيّ مع العصا: من الكرة البيضاء حتى نقطة الارتطام، ثم مسار الكرة المصطدَم بها (دائماً ظاهر)
+//     وإن لم تُقرأ عصا اللعبة يُرسم الاتجاه المقترح بدلها
+// (2) أخضر ثابت: من الكرة الهدف المختارة تلقائياً إلى الجيب (مباشر، أو بارتداد إن لم يوجد مباشر)
 class OverlayView(c: Context) : View(c) {
   var scene: Scene? = null
   var aimText = ""
@@ -34,7 +35,7 @@ class OverlayView(c: Context) : View(c) {
 
     // الخط الأبيض: من البيضاء إلى آخر نقطة ارتطام
     val ar = sc.aimRes
-    if (ar != null) poly(cv, ar.path, Color.WHITE, w)
+    if (ar != null) { poly(cv, ar.path, Color.WHITE, w); poly(cv, ar.obj, Color.WHITE, w) }
 
     // الخط الأخضر: الكرة الهدف ← الجيب
     val g = if (sel.bx.isNaN()) floatArrayOf(sel.tx, sel.ty, sel.px, sel.py)

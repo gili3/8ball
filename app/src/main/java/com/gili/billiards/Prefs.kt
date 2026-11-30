@@ -27,16 +27,20 @@ class Prefs(c: Context) {
     get() = sp.getBoolean("pc", false)
     set(v) { sp.edit().putBoolean("pc", v).apply() }
   var panelOn: Boolean
-    get() = sp.getBoolean("pon", true)
+    get() = sp.getBoolean("pon", false)
     set(v) { sp.edit().putBoolean("pon", v).apply() }
   // وضع المعايرة غير اليدوية: false = ثابتة (الافتراضي)، true = تلقائية من الصورة
   var autoCal: Boolean
-    get() = sp.getBoolean("autocal", false)
+    get() = sp.getBoolean("autocal", true)
     set(v) { sp.edit().putBoolean("autocal", v).apply() }
   // تحليل دورك فقط (يُقرأ من الإطار الأخضر حول صورتك)
   var turnOnly: Boolean
     get() = sp.getBoolean("turnonly", true)
     set(v) { sp.edit().putBoolean("turnonly", v).apply() }
+  // معامل ارتداد الجدار المقيس من تجارب اللعبة (1 = مثالي)
+  var eN: Float
+    get() = sp.getFloat("en", 1f).coerceIn(Physics.E_MIN, Physics.E_MAX)
+    set(v) { sp.edit().putFloat("en", v).apply() }
   var calibStr: String?
     get() = sp.getString("calib", null)
     set(v) { sp.edit().putString("calib", v).apply() }
