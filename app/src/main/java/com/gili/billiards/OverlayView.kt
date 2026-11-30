@@ -21,8 +21,6 @@ class OverlayView(c: Context) : View(c) {
   private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
   private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.argb(190, 0, 0, 0) }
   private val path = Path()
-  private val magenta = 0xFFFF40FF.toInt()
-  private val orange = 0xFFFFA726.toInt()
 
   private fun ln(cv: Canvas, x1: Float, y1: Float, x2: Float, y2: Float, col: Int, w: Float) {
     p.color = col; p.strokeWidth = w; cv.drawLine(x1, y1, x2, y2, p)
@@ -41,15 +39,6 @@ class OverlayView(c: Context) : View(c) {
     cv.drawPath(path, p)
     p.pathEffect = null
   }
-  private fun tag(cv: Canvas, txt: String, x: Float, y: Float, col: Int, size: Float) {
-    tp.textSize = size
-    val hw = tp.measureText(txt) / 2 + 6 * dn; val hh = size / 2 + 3 * dn
-    val cx = x.coerceIn(hw, max(hw, width - hw)); val cy = y.coerceIn(hh, max(hh, height - hh))
-    cv.drawRoundRect(cx - hw, cy - hh, cx + hw, cy + hh, hh, hh, bg)
-    tp.color = col
-    cv.drawText(txt, cx, cy + size * 0.35f, tp)
-  }
-
   override fun onDraw(cv: Canvas) {
     val w = 2.8f * dn
     val tb = table
@@ -61,6 +50,7 @@ class OverlayView(c: Context) : View(c) {
     val sc = scene ?: return
     val cue = sc.cue() ?: return
     val sel = sc.selShot()
+    val sv = if (sc.frozen) cv.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), 90) else -1   // أثناء حركة الكرات: باهتة
     val ar = sc.aimRes
     val cyan = 0xFF40C4FF.toInt()
 
@@ -83,9 +73,6 @@ class OverlayView(c: Context) : View(c) {
       }
       p.color = Color.GREEN; p.strokeWidth = w; cv.drawCircle(sel.tx, sel.ty, sel.r * 1.15f, p)
       f.color = Color.argb(150, 0, 255, 0); cv.drawCircle(sel.px, sel.py, sel.r * 0.6f, f)
-      // بقية الاقتراحات: رقم صغير فوق الكرة الهدف فقط (بلا خطوط)
-      val si = sc.selIndex()
-      for ((k, s) in sc.shots.withIndex()) if (k != si) tag(cv, "${k + 1}", s.tx, s.ty - s.r * 2.2f, Color.argb(200, 255, 255, 255), 12 * dn)
       // شارة واحدة بجانب البيضاء: القوة + تصحيح التصويب (+ تحذير إن كانت البيضاء ستدخل جيباً)
       val dx = sel.gx - sel.cx; val dy = sel.gy - sel.cy
       val l = max(1f, hypot(dx, dy)); val off = sel.r * 4.6f
@@ -98,5 +85,6 @@ class OverlayView(c: Context) : View(c) {
       tp.color = if (aimText.isNotEmpty()) aimCol else when { sel.power < 45 -> Bubble.GREEN; sel.power < 75 -> Bubble.AMBER; else -> 0xFFFF6B5B.toInt() }
       cv.drawText(txt, lx, ly + tp.textSize * 0.35f, tp)
     }
+    if (sv >= 0) cv.restoreToCount(sv)
   }
 }

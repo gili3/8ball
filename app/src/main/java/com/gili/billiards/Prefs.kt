@@ -33,6 +33,10 @@ class Prefs(c: Context) {
   var autoCal: Boolean
     get() = sp.getBoolean("autocal", false)
     set(v) { sp.edit().putBoolean("autocal", v).apply() }
+  // تحليل دورك فقط (يُقرأ من الإطار الأخضر حول صورتك)
+  var turnOnly: Boolean
+    get() = sp.getBoolean("turnonly", true)
+    set(v) { sp.edit().putBoolean("turnonly", v).apply() }
   var calibStr: String?
     get() = sp.getString("calib", null)
     set(v) { sp.edit().putString("calib", v).apply() }

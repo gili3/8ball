@@ -30,7 +30,9 @@ class Bubble(
   private val onCalibrate: () -> Unit,
   private val onFix: () -> Unit,
   private val onPanel: () -> Unit,
-  private val onMode: () -> Unit
+  private val onMode: () -> Unit,
+  private val onShot: () -> Unit,
+  private val onTurn: () -> Unit
 ) {
   companion object {
     const val GREEN = 0xFF2ECC71.toInt()
@@ -57,6 +59,8 @@ class Bubble(
   private val fixBtn = circle("🛠", OFF) { collapsePanel(); onFix() }
   private val panelBtn = circle("📐", OFF) { onPanel() }
   // وضع المعايرة: 📌 ثابتة (الافتراضي) / 🔍 تلقائية
+  private val shotBtn = circle("📸", OFF) { collapsePanel(); onShot() }
+  private val turnBtn = circle("👤", OFF) { onTurn() }
   private val modeBtn = circle("📌", OFF) { collapsePanel(); onMode() }
   private val head = FrameLayout(ctx).apply {
     background = ring; elevation = dp(6).toFloat()
@@ -70,13 +74,13 @@ class Bubble(
     addView(status)
     addView(LinearLayout(ctx).apply {
       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-      addView(solidBtn); addView(stripeBtn); addView(eightBtn); addView(panelBtn); addView(modeBtn)
+      addView(solidBtn); addView(stripeBtn); addView(eightBtn); addView(panelBtn); addView(modeBtn); addView(turnBtn)
     })
     addView(LinearLayout(ctx).apply {
       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
       addView(pauseBtn)
       addView(circle("⏭", 0xFF3B7A57.toInt()) { onNext() })
-      addView(fixBtn); addView(calibBtn)
+      addView(fixBtn); addView(calibBtn); addView(shotBtn)
       addView(circle("✕", 0xFFC0392B.toInt()) { onClose() })
     })
   }
@@ -108,6 +112,7 @@ class Bubble(
     tint(panelBtn, if (prefs.panelOn) ON else OFF)
     modeBtn.text = if (prefs.autoCal) "🔍" else "📌"
     tint(modeBtn, if (prefs.autoCal) ON else OFF)
+    tint(turnBtn, if (prefs.turnOnly) ON else OFF)
   }
 
   private fun savePos() { prefs.bx = lp.x + shift; prefs.by = lp.y }

@@ -490,8 +490,8 @@ object Analyzer {
         if (l > best) { best = l; bestA = a }
       }
     }
-    if (best < 4f * r) {
-      best = 0f; bestA = 0.0
+    // نتيجة التلميح تُقبل فقط إن كان الخط شبه كامل (≥ 12 نصف قطر)؛ وإلا نمسح كل الزوايا ونأخذ الأفضل
+    if (best < 12f * r) {
       val n = 720
       for (i in 0 until n) {
         val a = i * 2 * PI / n

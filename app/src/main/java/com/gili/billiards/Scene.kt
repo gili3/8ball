@@ -34,6 +34,8 @@ class Scene {
   var lastUpdate = 0L
   var status = ""
   var unknown = 0
+  var manualTarget = -1         // كرة هدف اخترتها بيدك من نافذة التصويب (-1 = تلقائي حسب المجموعة)
+  var frozen = false            // الكرات تتحرك الآن: نُبقي آخر خطوط مستقرة باهتة حتى تسكن
   var moved = 0                 // عدد الكرات التي تحرّكت في آخر دمج (لاكتشاف ضربة حقيقية)
 
   fun cue(): Track? = tracks.firstOrNull { it.id == cueId }
@@ -41,7 +43,7 @@ class Scene {
 
   fun clearAll() {
     tracks.clear(); cueId = -1; shots = emptyList(); selKey = -1; aimAngle = Float.NaN
-    aimRes = null; aimIsLive = false; version++; status = ""; unknown = 0
+    aimRes = null; aimIsLive = false; frozen = false; manualTarget = -1; version++; status = ""; unknown = 0
   }
 
   // يطابق كرات التحليل الجديد مع المتتبَّعة. يرجع true إن تغيّر شيء فعلاً (كرة تحرّكت/أُضيفت/حُذفت)

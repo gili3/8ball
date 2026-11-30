@@ -3,7 +3,14 @@ import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.provider.MediaStore
+import java.io.File
+import java.io.FileOutputStream
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -50,6 +57,11 @@ class AssistService : Service() {
   private var fixing = false
   private var fixView: FixView? = null
   private var showTable = true               // نُظهر الطاولة المكتشفة لثوانٍ بعد كل معايرة
+  // دور اللعب (من الإطار الأخضر حول الصورة) وتجميد الخطوط أثناء حركة الكرات
+  private var oppStreak = 0; private var opponentTurn = false; private var oppShown = false
+  private var prevSmall: IntArray? = null; private var changedSince = true; @Volatile private var lastMs = 0L
+  private var settleAt = 0L; private var pendingReplan = false
+  private var pendingAim = Float.NaN; private var pendingAimAt = 0L
   private var note = ""                     // ملاحظة تُضاف للحالة (كرات غير مصنّفة)
   override fun onBind(i: Intent?): IBinder? = null
 
@@ -87,9 +99,9 @@ class AssistService : Service() {
         FLAG_NOT_TOUCHABLE or FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
       lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
       wm.addView(view, lp)
-      panel = AimPanel(this, wm, { size() }, prefs) { k -> if (k < 0) next() else { scene.select(k); refreshViews() } }
+      panel = AimPanel(this, wm, { size() }, prefs, { k -> if (k < 0) next() else { scene.select(k); Planner.refreshAim(scene, SystemClock.uptimeMillis()); updateAim(); val (t, c) = describe(); status(t, c) } }, { id -> pickTarget(id) })
       panel.scene = scene
-      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); val (t, c) = describe(); status(t, c) }, { toggleCalib() }, { startFix() }, { togglePanel() }, { toggleMode() })
+      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); val (t, c) = describe(); status(t, c) }, { toggleCalib() }, { startFix() }, { togglePanel() }, { toggleMode() }, { captureDebug() }, { toggleTurn() })
       bubble.show()
       applySettings()
       if (prefs.panelOn) panel.show()
@@ -149,7 +161,7 @@ class AssistService : Service() {
     val s = scene.shots
     if (s.isEmpty()) return msg to Bubble.AMBER
     val k = scene.selIndex(); val x = s[k]
-    val head = "ضربة ${k + 1}/${s.size}"
+    val head = (if (scene.manualTarget >= 0) "🎯 يدوي | " else "") + "ضربة ${k + 1}/${s.size}"
     return ("$head | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد") + (if (x.scratch) " | ⚠ البيضاء" else "") + note) to Bubble.GREEN
   }
 
@@ -165,6 +177,20 @@ class AssistService : Service() {
     scene.selectNext()
     Planner.refreshAim(scene, SystemClock.uptimeMillis()); updateAim()
     val (t, c) = describe(); status(t, c)
+  }
+
+  // اختيار كرة الهدف يدوياً (مؤقتاً بدل الاعتماد على تصنيف مصمتة/مخططة)
+  private fun pickTarget(id: Int) {
+    val now = SystemClock.uptimeMillis()
+    if (id == scene.cueId || id == scene.manualTarget) scene.manualTarget = -1 else scene.manualTarget = id
+    scene.selKey = -1
+    if (scene.has()) Planner.replan(scene, now)
+    updateAim()
+    if (scene.shots.isEmpty()) {
+      val t = if (scene.manualTarget >= 0) "🎯 لا توجد ضربة لهذه الكرة — المس كرة أخرى" else "لا توجد ضربة واضحة"
+      scene.status = t; status(t, Bubble.AMBER)
+    } else { val (t, c) = describe(); status(t, c) }
+    refreshViews()
   }
 
   private fun togglePanel() {
@@ -221,11 +247,18 @@ class AssistService : Service() {
             buf.position(0); buf.get(a, 0, minOf(buf.remaining(), need))
             rawCur = t; rawRs = rs; rawPs = ps; rawW = w; rawH = sh
             last = arr; lgw = gw; lgh = gh
+            updateTurn(arr, gw, gh)
+            if (frameChanged(arr, gw, gh)) changedSince = true
           }
         } finally { img.close() }
       }
-      if (!paused && !calibrating && !fixing && !busy && last != null && rawCur >= 0 && now - lastAnalysis > (if (scene.has()) 400 else 700)) {
-        lastAnalysis = now; busy = true
+      if (!paused && prefs.turnOnly && opponentTurn) {
+        if (!oppShown) { oppShown = true; resetScene("دور الخصم"); status("دور الخصم ⏳", Bubble.GRAY) }
+      } else if (oppShown) {
+        oppShown = false; lastAnalysis = 0L; status("جارٍ التحليل...", Bubble.AMBER)
+      }
+      if (!paused && !(prefs.turnOnly && opponentTurn) && !calibrating && !fixing && !busy && last != null && rawCur >= 0 && now - lastAnalysis > (if (scene.has()) 400 else 700) && (changedSince || now - lastAnalysis > 3000)) {
+        lastAnalysis = now; busy = true; changedSince = false
         val a = last!!; val g = gen; val gw = lgw; val gh = lgh
         val S = Analyzer.S
         // نتجاهل الزر العائم ونافذة التصويب حتى لا تُحسبا ككرات
@@ -238,7 +271,9 @@ class AssistService : Service() {
         val hint = scene.cue()?.let { it.x to it.y }
         val ah = if (scene.aimIsLive) scene.aimAngle else Float.NaN
         Thread {
+          val t0 = SystemClock.uptimeMillis()
           val r: Analysis = try { Analyzer.analyze(a, gw, gh, ex, cal, grp, fr, hint, ovs, ah) } catch (e: Throwable) { Analysis("تعذّر التحليل") }
+          lastMs = SystemClock.uptimeMillis() - t0
           h.post { rawInUse = -1; onResult(r, g) }
         }.start()
       }
@@ -251,7 +286,7 @@ class AssistService : Service() {
   // (سريع، بلا معالجة صور). فشل التحليل أو اختفاء خط اللعبة لحظياً لا يمسح شيئاً.
   private fun onResult(r: Analysis, g: Int) {
     busy = false
-    if (paused || g != gen || !running || calibrating || fixing) return
+    if (paused || g != gen || !running || calibrating || fixing || (prefs.turnOnly && opponentTurn)) return
     val now = SystemClock.uptimeMillis()
     val cu = r.calUsed
     if (r.pts.isEmpty() || r.r <= 0f || cu == null) {
@@ -266,8 +301,10 @@ class AssistService : Service() {
     failStreak = 0
     if (showTable) {
       showTable = false
-      view.table = cu; view.tableUntil = now + 3500; view.invalidate()
-      h.postDelayed({ view.invalidate() }, 3600)
+      if (prefs.autoCal || prefs.calibStr != null) {   // المعايرة الثابتة معروفة سلفاً: لا داعي لإظهارها
+        view.table = cu; view.tableUntil = now + 3500; view.invalidate()
+        h.postDelayed({ view.invalidate() }, 3600)
+      }
     }
     val v0 = scene.version
     scene.setTable(cu, r.pk, r.r)
@@ -277,9 +314,29 @@ class AssistService : Service() {
     scene.unknown = r.unknown
     scene.lastUpdate = now
     // خط اتجاه البيضاء: الحي من اللعبة، وإلا نحتفظ بآخر زاوية 2.5 ثانية، وإلا يُرسم الاتجاه المقترح — لا يغيب أبداً
-    if (!r.aim.isNaN()) { scene.aimAngle = r.aim; scene.aimAt = now; scene.aimIsLive = true }
+    if (!r.aim.isNaN()) {
+      val old = scene.aimAngle
+      if (old.isNaN() || !scene.aimIsLive || now - scene.aimAt > 1200) { scene.aimAngle = r.aim; scene.aimAt = now; pendingAim = Float.NaN }
+      else {
+        val d = angDiff(r.aim, old)
+        if (d < 0.12) scene.aimAt = now                      // ضجيج صغير: نُبقي الزاوية المستقرة
+        else if (d <= 25) { scene.aimAngle = r.aim; scene.aimAt = now; pendingAim = Float.NaN }
+        else if (!pendingAim.isNaN() && now - pendingAimAt < 1500 && angDiff(r.aim, pendingAim) < 3.0) { scene.aimAngle = r.aim; scene.aimAt = now; pendingAim = Float.NaN }
+        else { pendingAim = r.aim; pendingAimAt = now }      // قفزة كبيرة: لا نقبلها إلا إن تكررت
+      }
+      scene.aimIsLive = true
+    }
     else if (!scene.aimAngle.isNaN() && now - scene.aimAt > 2500) { scene.aimAngle = Float.NaN; scene.aimIsLive = false }
-    if (scene.version != v0) {
+    // الكرات تتحرك: نُبقي آخر خطوط مستقرة (باهتة) ولا نعيد التخطيط حتى تسكن ~0.7 ثانية
+    val moving = scene.moved > 0
+    if (moving) settleAt = now + 700
+    if (scene.shots.isNotEmpty() && (moving || now < settleAt)) {
+      scene.frozen = true; pendingReplan = true
+      updateAim(); return
+    }
+    val need = scene.version != v0 || pendingReplan || scene.frozen
+    scene.frozen = false; pendingReplan = false
+    if (need) {
       Planner.replan(scene, now)
       note = if (scene.unknown > 0) " | ⚠ ${scene.unknown} كرة غير مصنّفة (🛠)" else ""
       if (scene.shots.isEmpty()) {
@@ -290,7 +347,141 @@ class AssistService : Service() {
       Planner.refreshAim(scene, now)
     }
     updateAim()
-    if (scene.shots.isNotEmpty() && scene.version == v0) { val (t, c) = describe(); status(t, c) }
+    if (scene.shots.isNotEmpty() && !need) { val (t, c) = describe(); status(t, c) }
+  }
+
+  // هل تغيّر منطقة الطاولة عن الإطار السابق؟ (كرة، عصا، خط تصويب). الإطار الثابت لا يحتاج تحليلاً جديداً
+  private fun frameChanged(arr: IntArray, gw: Int, gh: Int): Boolean {
+    val prev = prevSmall; prevSmall = arr
+    if (prev == null || prev.size != arr.size) return true
+    val S = Analyzer.S
+    val cal = prefs.calib(w, sh)
+    val x0 = if (cal != null) (cal.l / S).toInt().coerceAtLeast(0) else 0
+    val x1 = if (cal != null) (cal.r / S).toInt().coerceAtMost(gw - 1) else gw - 1
+    val y0 = if (cal != null) (cal.t / S).toInt().coerceAtLeast(0) else gh / 6
+    val y1 = if (cal != null) (cal.b / S).toInt().coerceAtMost(gh - 1) else gh - 1
+    var n = 0
+    for (y in y0..y1) for (x in x0..x1) {
+      val i = y * gw + x
+      val a = arr[i]; val b = prev[i]
+      if (a == b) continue
+      val d = Math.abs(((a shr 16) and 255) - ((b shr 16) and 255)) + Math.abs(((a shr 8) and 255) - ((b shr 8) and 255)) + Math.abs((a and 255) - (b and 255))
+      if (d > 60 && ++n >= 12) return true
+    }
+    return false
+  }
+
+  private fun angDiff(a: Float, b: Float): Double {
+    var d = Math.toDegrees((a - b).toDouble())
+    while (d > 180) d -= 360
+    while (d < -180) d += 360
+    return Math.abs(d)
+  }
+
+  // ===== دور اللعب: إطار أخضر حول صورة اللاعب صاحب الدور (يسار = أنت، يمين = الخصم). إحداثيات مقيسة على 2400×1080 =====
+  private fun greenRing(arr: IntArray, gw: Int, gh: Int, bx0: Float, by0: Float, bx1: Float, by1: Float): Int {
+    val S = Analyzer.S; val sx = w / 2400f; val sy = sh / 1080f
+    val x0 = bx0 * sx; val x1 = bx1 * sx; val y0 = by0 * sy; val y1 = by1 * sy
+    val ring = 14f * sx
+    var n = 0
+    for (gy in (y0 / S).toInt().coerceAtLeast(0)..(y1 / S).toInt().coerceAtMost(gh - 1)) {
+      val fy = gy * S
+      for (gx in (x0 / S).toInt().coerceAtLeast(0)..(x1 / S).toInt().coerceAtMost(gw - 1)) {
+        val fx = gx * S
+        if (fx - x0 >= ring && x1 - fx >= ring && fy - y0 >= ring && y1 - fy >= ring) continue
+        val c = arr[gy * gw + gx]
+        val cr = (c shr 16) and 255; val cg = (c shr 8) and 255; val cb = c and 255
+        if (cg > 170 && cr < 110 && cb < 110) n++
+      }
+    }
+    return n
+  }
+
+  private fun updateTurn(arr: IntArray, gw: Int, gh: Int) {
+    val asp = w.toFloat() / sh
+    if (asp < 2.15f || asp > 2.3f) { oppStreak = 0; opponentTurn = false; return }   // الإحداثيات مقيسة لهذا التخطيط فقط
+    val a = greenRing(arr, gw, gh, 958f, 18f, 1102f, 160f)
+    val b = greenRing(arr, gw, gh, 1298f, 18f, 1442f, 160f)
+    // الخصم فقط إن ظهر إطاره بوضوح وغاب إطارك، ولمرتين متتاليتين؛ غير ذلك نحلل (لا نخسر ضربتك أبداً)
+    if (b >= 25 && a <= 6) oppStreak++ else oppStreak = 0
+    opponentTurn = oppStreak >= 2
+  }
+
+  private fun toggleTurn() {
+    prefs.turnOnly = !prefs.turnOnly
+    Toast.makeText(this, if (prefs.turnOnly) "تحليل دورك فقط 👤" else "تحليل كل الأدوار", Toast.LENGTH_SHORT).show()
+    lastAnalysis = 0L
+    bubble.update()
+  }
+
+  // ===== لقطة تشخيص: صورة خام + صورة عليها ما رصده التطبيق، تُحفظان في المعرض (Pictures/8BallAssist) =====
+  private fun captureDebug() {
+    val fi = rawCur
+    val raw = if (fi >= 0) raws[fi] else null
+    if (raw == null) { Toast.makeText(this, "لا توجد لقطة بعد — انتظر ثانية", Toast.LENGTH_SHORT).show(); return }
+    val src = raw.copyOf(); val rs = rawRs; val ps = rawPs; val bw = rawW; val bh = rawH
+    class T(val x: Float, val y: Float, val type: Int)
+    val tr = scene.tracks.filter { it.confirmed }.map { T(it.x, it.y, it.type) }
+    val r = scene.r; val cal = scene.cal; val pk = scene.pockets.map { it.x to it.y }
+    val aim = scene.aimRes?.path; val ghost = scene.aimRes?.let { it.gx to it.gy }
+    val sel = scene.selShot()
+    val mode = if (prefs.calibStr != null) "manual" else if (prefs.autoCal) "auto" else "fixed"
+    val info = "mode=$mode r=${"%.1f".format(r)} balls=${tr.size} shots=${scene.shots.size} aim=" +
+      (if (scene.aimAngle.isNaN()) "none" else "%.2f".format(Math.toDegrees(scene.aimAngle.toDouble()))) + (if (scene.aimIsLive) " live" else " saved") +
+      " turn=" + (if (opponentTurn) "opp" else "me/unknown") + " frozen=${scene.frozen} ms=$lastMs manual=${scene.manualTarget}"
+    val ts = System.currentTimeMillis()
+    Thread {
+      try {
+        val full = Bitmap.createBitmap(rs / ps, bh, Bitmap.Config.ARGB_8888)
+        full.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(src))
+        val rawBmp = Bitmap.createBitmap(full, 0, 0, bw, bh)
+        val dbg = rawBmp.copy(Bitmap.Config.ARGB_8888, true)
+        val cv = Canvas(dbg)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f }
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 26f; color = Color.WHITE; setShadowLayer(4f, 0f, 0f, Color.BLACK) }
+        if (cal != null) { p.color = Color.CYAN; cv.drawRect(cal.l, cal.t, cal.r, cal.b, p) }
+        p.color = Color.GREEN
+        for ((px, py) in pk) cv.drawCircle(px, py, Math.max(r, 10f) * 1.2f, p)
+        for (b in tr) {
+          p.color = when (b.type) { Analyzer.T_SOLID -> Color.rgb(80, 160, 255); Analyzer.T_STRIPE -> Color.rgb(255, 170, 40); Analyzer.T_EIGHT -> Color.MAGENTA; Analyzer.T_CUE -> Color.WHITE; else -> Color.YELLOW }
+          cv.drawCircle(b.x, b.y, r * 1.1f, p)
+          val lab = when (b.type) { Analyzer.T_SOLID -> "S"; Analyzer.T_STRIPE -> "T"; Analyzer.T_EIGHT -> "8"; Analyzer.T_CUE -> "C"; else -> "?" }
+          cv.drawText(lab, b.x - 8f, b.y - r * 1.4f, tp)
+        }
+        if (aim != null && aim.size >= 4) {
+          p.color = Color.CYAN; var i = 0
+          while (i + 3 < aim.size) { cv.drawLine(aim[i], aim[i + 1], aim[i + 2], aim[i + 3], p); i += 2 }
+        }
+        if (ghost != null && !ghost.first.isNaN()) { p.color = Color.CYAN; cv.drawCircle(ghost.first, ghost.second, r, p) }
+        if (sel != null) {
+          p.color = Color.GREEN; cv.drawLine(sel.tx, sel.ty, sel.px, sel.py, p)
+          p.color = Color.WHITE; cv.drawCircle(sel.gx, sel.gy, sel.r, p)
+        }
+        cv.drawText(info, 20f, bh - 20f, tp)
+        val ok1 = savePng(rawBmp, "bil_${ts}_raw.png"); val ok2 = savePng(dbg, "bil_${ts}_dbg.png")
+        h.post { Toast.makeText(this, if (ok1 && ok2) "📸 حُفظت لقطتان في المعرض: Pictures/8BallAssist" else "تعذّر حفظ اللقطة", Toast.LENGTH_LONG).show() }
+      } catch (e: Throwable) {
+        h.post { Toast.makeText(this, "تعذّر حفظ اللقطة", Toast.LENGTH_LONG).show() }
+      }
+    }.start()
+  }
+
+  private fun savePng(bmp: Bitmap, name: String): Boolean {
+    return try {
+      if (Build.VERSION.SDK_INT >= 29) {
+        val v = ContentValues().apply {
+          put(MediaStore.Images.Media.DISPLAY_NAME, name); put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+          put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/8BallAssist")
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return false
+        contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        true
+      } else {
+        val dir = File(getExternalFilesDir(null), "debug"); dir.mkdirs()
+        FileOutputStream(File(dir, name)).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        true
+      }
+    } catch (e: Throwable) { false }
   }
 
   // ===== تصحيح التصويب: الفرق بين زاوية خط اللعبة والضربة المقترحة =====

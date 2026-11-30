@@ -5,6 +5,12 @@ import kotlin.math.*
 object Planner {
   fun targets(sc: Scene): List<Track> {
     val o = sc.tracks.filter { it.confirmed && it.id != sc.cueId }
+    // اختيار يدوي: كرة واحدة بغض النظر عن تصنيفها (إن اختفت الكرة نعود للتلقائي)
+    if (sc.manualTarget >= 0) {
+      val m = o.firstOrNull { it.id == sc.manualTarget }
+      if (m != null) return listOf(m)
+      sc.manualTarget = -1
+    }
     return when (sc.group) {
       1 -> o.filter { it.type == Analyzer.T_SOLID }
       2 -> o.filter { it.type == Analyzer.T_STRIPE }
@@ -74,20 +80,13 @@ object Planner {
     // ضربة الجدار (ارتداد) تُعرض فقط إن لم توجد أي ضربة مباشرة
     val direct = out.filter { it.second.bx.isNaN() }
     val pool = if (direct.isNotEmpty()) direct else out
-    // أفضل ضربة لكل كرة هدف أولاً (تنويع)، ثم الباقي — حتى 3
-    val sorted = pool.sortedByDescending { it.first }
-    val pick = ArrayList<Shot>(); val seenT = HashSet<Int>()
-    for ((_, s) in sorted) { val tid = s.key / 100; if (seenT.add(tid)) pick.add(s); if (pick.size == 3) break }
-    for ((_, s) in sorted) { if (pick.size >= 3) break; if (pick.none { it.key == s.key }) pick.add(s) }
-    // الضربة المحدَّدة سابقاً: إن بقيت صالحة نُبقيها حتى لو لم تدخل أفضل 3
-    val keep = sorted.firstOrNull { it.second.key == sc.selKey }?.second
-    if (keep != null && pick.none { it.key == keep.key }) { if (pick.size >= 3) pick.removeAt(pick.size - 1); pick.add(keep) }
     val pkp = sc.pockets.map { it.x to it.y }
     val oballs = others.map { Ball(it.x, it.y, r, it.type, it.sc) }
-    for (s in pick) {
+    // اتجاه البيضاء بعد الاصطدام (بلا دوران) + هل تدخل جيباً (خطأ)
+    fun fill(s: Shot) {
       val nx0 = s.tx - s.gx; val ny0 = s.ty - s.gy; val nl = hypot(nx0, ny0)
       val vx0 = s.gx - s.cx; val vy0 = s.gy - s.cy; val vl = hypot(vx0, vy0)
-      if (nl < 1e-3f || vl < 1e-3f) continue
+      if (nl < 1e-3f || vl < 1e-3f) return
       val nx = nx0 / nl; val ny = ny0 / nl; val vx = vx0 / vl; val vy = vy0 / vl
       val dot = vx * nx + vy * ny
       val qx = vx - dot * nx; val qy = vy - dot * ny; val qm = hypot(qx, qy)
@@ -97,6 +96,18 @@ object Planner {
         s.after = Geo.arr(rr.pts); s.scratch = rr.pocket
       }
     }
+    // أفضل 10 ضربات نحسب لها مسار البيضاء، ونُنزل رتبة ما تُدخل البيضاء في جيب
+    val byScore = pool.sortedByDescending { it.first }
+    val top = byScore.take(10).map { (sco, s) -> fill(s); (sco - (if (s.scratch) 1.2f else 0f)) to s }.sortedByDescending { it.first }
+    val sorted = top + byScore.drop(10)
+    // أفضل ضربة لكل كرة هدف أولاً (تنويع)، ثم الباقي — حتى 3
+    val pick = ArrayList<Shot>(); val seenT = HashSet<Int>()
+    for ((_, s) in sorted) { val tid = s.key / 100; if (seenT.add(tid)) pick.add(s); if (pick.size == 3) break }
+    for ((_, s) in sorted) { if (pick.size >= 3) break; if (pick.none { it.key == s.key }) pick.add(s) }
+    // الضربة المحدَّدة سابقاً: إن بقيت صالحة نُبقيها حتى لو لم تدخل أفضل 3
+    val keep = sorted.firstOrNull { it.second.key == sc.selKey }?.second
+    if (keep != null && pick.none { it.key == keep.key }) { if (pick.size >= 3) pick.removeAt(pick.size - 1); pick.add(keep) }
+    for (s in pick) if (s.after.isEmpty()) fill(s)
     sc.shots = pick
     if (pick.none { it.key == sc.selKey }) sc.selKey = pick.firstOrNull()?.key ?: -1
     refreshAim(sc, now)

@@ -16,7 +16,7 @@ import kotlin.math.min
 // نافذة التصويب: نافذة عائمة مستقلة وثابتة (قابلة للسحب والطيّ) تعرض الطاولة مصغّرة وتحليل التصويبة.
 // ترسم دائماً من المشهد الدائم (Scene) فلا تختفي عند تحريك الكرات أو بعد الضربة، وتتحدّث تدريجياً فقط.
 class AimPanel(private val ctx: Context, private val wm: WindowManager, private val screen: () -> Pair<Int, Int>,
-               private val prefs: Prefs, private val onSelect: (Int) -> Unit) {
+               private val prefs: Prefs, private val onSelect: (Int) -> Unit, private val onPick: (Int) -> Unit) {
   private val dn = ctx.resources.displayMetrics.density
   private fun dp(v: Int) = (v * dn).toInt()
   private val pw = dp(264); private val ph = dp(206); private val hh = dp(28)
@@ -63,7 +63,7 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
     private val path = Path()
     private val chipRects = ArrayList<RectF>()
     private var sx = 0f; private var sy = 0f; private var ox = 0; private var oy = 0; private var moved = false
-    private val magenta = 0xFFFF40FF.toInt(); private val orange = 0xFFFFA726.toInt(); private val blue = 0xFF40C4FF.toInt()
+    private val blue = 0xFF40C4FF.toInt()
 
     // خريطة من إحداثيات الشاشة إلى إحداثيات النافذة المصغّرة
     private var mx = 0f; private var my = 0f; private var ms = 1f
@@ -204,7 +204,18 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
           else if (!collapsed) {
             val k = chipRects.indexOfFirst { it.contains(e.x, e.y) }
             if (k >= 0) onSelect(k)
-            else if (e.y > hh) onSelect(-1)   // لمسة على الطاولة المصغّرة = الضربة التالية
+            else if (e.y > hh) {
+              // لمسة على كرة هدف = اختيار ضربتها؛ لمسة على فراغ = الضربة التالية
+              // لمسة على أي كرة = اختيارها هدفاً يدوياً (لمسها ثانية أو لمس البيضاء = رجوع للتلقائي)؛ لمسة على فراغ = الضربة التالية
+              val sc = scene
+              var bid = -1; var bd = Float.MAX_VALUE
+              if (sc != null) for (t in sc.tracks) {
+                if (!t.confirmed) continue
+                val d = hypot(mapX(t.x) - e.x, mapY(t.y) - e.y)
+                if (d < bd) { bd = d; bid = t.id }
+              }
+              if (bid >= 0 && bd <= 20 * dn) onPick(bid) else onSelect(-1)
+            }
           }
         }
       }
