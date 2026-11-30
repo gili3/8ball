@@ -128,15 +128,13 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
       val ar = sc.aimRes
       // الخط 1: اتجاه التصويب مع الارتدادات (سماوي، متقطع إن كان مقترحاً)
       if (ar != null) {
-        poly(cv, ar.path, blue, lw, !sc.aimIsLive)
-        if (!ar.gx.isNaN()) { p.color = blue; p.strokeWidth = lw * 0.7f; cv.drawCircle(mapX(ar.gx), mapY(ar.gy), rb, p) }
+        poly(cv, ar.path, Color.WHITE, lw, false)
       }
       // الخط 2: إدخال الكرة (مباشر أو بارتداد) + الكرة الشبحية المثالية
       if (sel != null) {
         p.color = Color.GREEN; p.strokeWidth = lw * 1.2f
         if (sel.bx.isNaN()) cv.drawLine(mapX(sel.tx), mapY(sel.ty), mapX(sel.px), mapY(sel.py), p)
         else { cv.drawLine(mapX(sel.tx), mapY(sel.ty), mapX(sel.bx), mapY(sel.by), p); cv.drawLine(mapX(sel.bx), mapY(sel.by), mapX(sel.px), mapY(sel.py), p) }
-        p.color = Color.WHITE; p.strokeWidth = lw * 0.8f; cv.drawCircle(mapX(sel.gx), mapY(sel.gy), rb, p)
       }
       // الكرات
       for (t in sc.tracks) {
@@ -166,7 +164,7 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
           line2 = if (abs(dd) < 0.35) "✅ التصويب ممتاز" else String.format(java.util.Locale.US, "انحراف خطك %.1f°", abs(dd))
           col2 = Bubble.AMBER
         }
-        if (line2.isEmpty()) { line2 = if (sc.aimIsLive) "" else "الخط المتقطع = الاتجاه المقترح"; col2 = Color.argb(190, 255, 255, 255) }
+        if (line2.isEmpty()) { line2 = ""; col2 = Color.argb(190, 255, 255, 255) }
         tp.color = col2; cv.drawText(line2, W / 2, ty, tp)
         // أزرار اختيار الضربة
         val n = sc.shots.size; val cw = 30 * dn; val chh = 22 * dn; val gap = 6 * dn

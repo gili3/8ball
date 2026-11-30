@@ -273,7 +273,7 @@ object Analyzer {
     val pts = FloatArray(balls.size * 2)
     for ((k, b) in balls.withIndex()) { pts[2 * k] = b.x; pts[2 * k + 1] = b.y }
     // قراءة خط التصويب الذي ترسمه اللعبة (من البيضاء فقط)
-    val aim = if (full != null && cue != null) readAim(full, cue.x, cue.y, r, bL, bT, bR, bB, aimHint) else Float.NaN
+    val aim = Float.NaN   // الخطوط ثابتة: لا نقرأ خط اللعبة الحيّ، فلا يتأثر الرسم بتحريك العصا
     val unk = balls.count { it !== cue && it.type == T_UNKNOWN }
     return Analysis(if (cue == null) "لم أجد الكرة البيضاء" else "", pts, r, balls, cue, aim, unk, cal, pockets.map { Pk(it.x, it.y, it.ax, it.ay, it.minQ) })
   }
@@ -342,8 +342,9 @@ object Analyzer {
     val exs = floatArrayOf(eL, mx, eR, eL, mx, eR); val eys = floatArrayOf(eT, eT, eT, eB, eB, eB)
     val dxs = floatArrayOf(-1f, 0f, 1f, -1f, 0f, 1f); val dys = floatArrayOf(-1f, -1f, -1f, 1f, 1f, 1f)
     val pk = FloatArray(12)
-    for (k in 0 until 6) {
-      val prior = (if (k % 3 == 1) 0.9f else 0.8f) * rE
+    // الزوايا (0,2,3,5): موضع مبدئي ثم وسيط البكسلات السوداء القريبة (دقيقة)
+    for (k in intArrayOf(0, 2, 3, 5)) {
+      val prior = 0.8f * rE
       var qx = exs[k] + dxs[k] * prior; var qy = eys[k] + dys[k] * prior
       val win = (3.2f * rE).toInt()
       val xs = ArrayList<Int>(); val ys = ArrayList<Int>()
@@ -361,6 +362,13 @@ object Analyzer {
       }
       pk[2 * k] = qx; pk[2 * k + 1] = qy
     }
+    // جيوب الوسط (1,4): كانت تنحرف للخارج لأن حولها خشب داكن؛ نحسبها من الزوايا الجيدة:
+    // x = منتصف الزوايا، y = متوسط y الزوايا مُزاحاً للخارج (قيس من اللقطات: ≈0.85 نق للأعلى، ≈0.65 نق للأسفل)
+    val midX = (pk[0] + pk[4] + pk[6] + pk[10]) / 4f
+    val topY = (pk[1] + pk[5]) / 2f - 0.85f * rE
+    val botY = (pk[7] + pk[11]) / 2f + 0.65f * rE
+    pk[2] = midX; pk[3] = topY
+    pk[8] = midX; pk[9] = botY
     return Calib(f.w, f.h, pk, eL, eT, eR, eB)
   }
 

@@ -60,7 +60,7 @@ class AssistService : Service() {
   // دور اللعب (من الإطار الأخضر حول الصورة) وتجميد الخطوط أثناء حركة الكرات
   private var oppStreak = 0; private var opponentTurn = false; private var oppShown = false
   private var prevSmall: IntArray? = null; private var changedSince = true; @Volatile private var lastMs = 0L
-  private var settleAt = 0L; private var pendingReplan = false
+  private var settleAt = 0L; private var pendingReplan = false; private var planAt = 0L
   private var pendingAim = Float.NaN; private var pendingAimAt = 0L
   private var note = ""                     // ملاحظة تُضاف للحالة (كرات غير مصنّفة)
   override fun onBind(i: Intent?): IBinder? = null
@@ -334,9 +334,13 @@ class AssistService : Service() {
       scene.frozen = true; pendingReplan = true
       updateAim(); return
     }
-    val need = scene.version != v0 || pendingReplan || scene.frozen
+    // الخطوط ثابتة: لا نعيد التخطيط بسبب العصا أو ضجيج الكشف، إلا (1) لا ضربات بعد، (2) أول 1.5 ث بعد أول تخطيط (اكتمال الكشف)،
+    // (3) بعد ضربة حقيقية (الكرات تحرّكت ثم سكنت) — عندها يتجه الأخضر للهدف الجديد
+    val fresh = scene.shots.isEmpty() || pendingReplan || scene.frozen
+    val need = fresh || (scene.version != v0 && now - planAt < 1500)
     scene.frozen = false; pendingReplan = false
     if (need) {
+      if (fresh) planAt = now
       Planner.replan(scene, now)
       note = if (scene.unknown > 0) " | ⚠ ${scene.unknown} كرة غير مصنّفة (🛠)" else ""
       if (scene.shots.isEmpty()) {
