@@ -4,11 +4,12 @@ import android.graphics.Rect
 import kotlin.math.*
 
 class Shot(val cx: Float, val cy: Float, val gx: Float, val gy: Float, val tx: Float, val ty: Float,
-           val px: Float, val py: Float, val r: Float, val cut: Float, val power: Int, val bx: Float, val by: Float) {
+           val px: Float, val py: Float, val r: Float, val cut: Float, var power: Int, val bx: Float, val by: Float) {
   var after: FloatArray = FloatArray(0)   // اتجاه الكرة البيضاء بعد الاصطدام (بلا دوران)
   var scratch = false                      // هل يدخل مسار البيضاء بعد الاصطدام جيباً
   var key = -1                             // مفتاح ثابت (هدف+جيب+جدار) لإبقاء الاختيار بعد كل تحديث
   var pocketIdx = -1
+  var throwAdj = 0.0                       // تعويض انحراف الاصطدام (راديان، موجب = مع عقارب الساعة على الشاشة) إن لزم؛ 0 = لا حاجة
 }
 // كرة على الشاشة (بكسلات حقيقية): النوع 0 مجهول، 1 مصمتة، 2 مخططة، 3 سوداء (8)، 4 بيضاء، 5 ليست كرة (تجاهل)
 class Ball(var x: Float, var y: Float, var r: Float, var type: Int, var sc: Float)

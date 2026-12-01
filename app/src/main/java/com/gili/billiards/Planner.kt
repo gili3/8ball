@@ -126,7 +126,13 @@ object Planner {
     }
     // أفضل 10 ضربات نحسب لها مسار البيضاء، ونُنزل رتبة ما تُدخل البيضاء في جيب
     val byScore = pool.sortedByDescending { it.first }
-    val top = byScore.take(10).map { (sco, s) -> fill(s); (sco - (if (s.scratch) 1.2f else 0f)) to s }.sortedByDescending { it.first }
+    // أفضل 4 ضربات تُقيَّم بمحاكاة الفيزياء (دخول الهدف، سكراتش، موضع البيضاء) فتُعدَّل رتبتها وقوتها
+    val top = byScore.take(10).mapIndexed { i, (sco, s) ->
+      fill(s)
+      var v = sco - (if (s.scratch) 1.2f else 0f)
+      if (i < 4) v += GiliSim.refine(sc, s)
+      v to s
+    }.sortedByDescending { it.first }
     val sorted = top + byScore.drop(10)
     // أفضل ضربة لكل كرة هدف أولاً (تنويع)، ثم الباقي — حتى 3
     val pick = ArrayList<Shot>(); val seenT = HashSet<Int>()

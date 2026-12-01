@@ -41,6 +41,14 @@ class Prefs(c: Context) {
   var eN: Float
     get() = sp.getFloat("en", 1f).coerceIn(Physics.E_MIN, Physics.E_MAX)
     set(v) { sp.edit().putFloat("en", v).apply() }
+  // سرعة العصا (م/ث) عند قوة 100%: عايِرها حسب عصاك (3 إلى 8)
+  var speedAt100: Float
+    get() = sp.getFloat("spd100", 5f).coerceIn(3f, 8f)
+    set(v) { sp.edit().putFloat("spd100", v).apply() }
+  // جمع بيانات الضربات محلياً للتدريب (مُعطَّل افتراضياً)
+  var collect: Boolean
+    get() = sp.getBoolean("collect", false)
+    set(v) { sp.edit().putBoolean("collect", v).apply() }
   var calibStr: String?
     get() = sp.getString("calib", null)
     set(v) { sp.edit().putString("calib", v).apply() }

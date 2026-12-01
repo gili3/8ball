@@ -7,8 +7,8 @@ android {
     applicationId = "com.gili.billiards"
     minSdk = 26
     targetSdk = 37
-    versionCode = 8
-    versionName = "6.3"
+    versionCode = 10
+    versionName = "6.5"
   }
   testOptions { unitTests.isReturnDefaultValues = true }
   compileOptions {

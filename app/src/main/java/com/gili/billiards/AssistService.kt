@@ -66,6 +66,7 @@ class AssistService : Service() {
   private val rSamples = ArrayList<Float>(); private var rLocked = 0f   // قفل نصف قطر الكرة
   private var tableModel: TableModel? = null              // آخر نموذج طاولة متسق (للتشخيص)
   private var lastLearn = 0L
+  private val shotLog by lazy { ShotLog(this) }   // تسجيل بيانات التدريب (إن فُعّل)
   private var note = ""                     // ملاحظة تُضاف للحالة (كرات غير مصنّفة)
   override fun onBind(i: Intent?): IBinder? = null
 
@@ -81,6 +82,8 @@ class AssistService : Service() {
     if (i.action == "toggle") { if (running) togglePause(); return START_NOT_STICKY }
     if (proj != null) return START_NOT_STICKY
     Physics.eN = prefs.eN
+    GiliSim.speedAt100 = prefs.speedAt100.toDouble()
+    ShotModel.load(File(filesDir, "shotmodel.json"))
     nm = getSystemService(NotificationManager::class.java)
     nm.createNotificationChannel(NotificationChannel("a", "المساعد", NotificationManager.IMPORTANCE_LOW))
     @Suppress("DEPRECATION")
@@ -162,12 +165,19 @@ class AssistService : Service() {
     }
   }
 
+  // تلميح تعويض الانحراف: ندير التصويب قليلاً (أقل من 2°) إن أنجحت المحاكاة الضربة بذلك
+  private fun throwHint(x: Shot): String {
+    val d = Math.toDegrees(x.throwAdj)
+    if (Math.abs(d) < 0.2) return ""
+    return " | عوّض " + (if (d > 0) "مع" else "عكس") + " عقارب الساعة " + "%.1f".format(Math.abs(d)) + "°"
+  }
+
   private fun describe(): Pair<String, Int> {
     val s = scene.shots
     if (s.isEmpty()) return msg to Bubble.AMBER
     val k = scene.selIndex(); val x = s[k]
     val head = (if (scene.manualTarget >= 0) "🎯 يدوي | " else "") + "ضربة ${k + 1}/${s.size}"
-    return ("$head | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد") + (if (x.scratch) " | ⚠ البيضاء" else "") + note) to Bubble.GREEN
+    return ("$head | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد") + (if (x.scratch) " | ⚠ البيضاء" else "") + throwHint(x) + note) to Bubble.GREEN
   }
 
   private fun refreshViews() {
@@ -346,6 +356,7 @@ class AssistService : Service() {
     // الكرات تتحرك: نُبقي آخر خطوط مستقرة (باهتة) ولا نعيد التخطيط حتى تسكن ~0.7 ثانية
     val moving = scene.moved > 0
     if (moving) settleAt = now + 700
+    if (prefs.collect) shotLog.update(scene, moving, now, settleAt)
     if (scene.shots.isNotEmpty() && (moving || now < settleAt)) {
       scene.frozen = true; pendingReplan = true
       updateAim(); return
