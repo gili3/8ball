@@ -30,7 +30,7 @@ object GiliSim {
   }
 
   // يحاكي ضربة: الكرة 0 = البيضاء. alive[i] = false للكرات غير الموجودة. يرجع المواضع النهائية والكرات المُدخَلة.
-  fun simulate(t: Table, x0: DoubleArray, y0: DoubleArray, alive: BooleanArray, angle: Double, speed: Double, rail: Double): Out {
+  fun simulate(t: Table, x0: DoubleArray, y0: DoubleArray, alive: BooleanArray, angle: Double, speed: Double, rail: Double, railY: Double = rail): Out {
     val n = x0.size
     val x = x0.copyOf(); val y = y0.copyOf()
     val vx = DoubleArray(n); val vy = DoubleArray(n)
@@ -66,8 +66,8 @@ object GiliSim {
         if (gone[i] || inMouth) continue   // في فم الجيب لا نُصادم الحافة (الكرة تمرّ للجيب)
         if (x[i] < r) { x[i] = r; if (vx[i] < 0.0) vx[i] = -rail * vx[i] }
         if (x[i] > t.L - r) { x[i] = t.L - r; if (vx[i] > 0.0) vx[i] = -rail * vx[i] }
-        if (y[i] < r) { y[i] = r; if (vy[i] < 0.0) vy[i] = -rail * vy[i] }
-        if (y[i] > t.W - r) { y[i] = t.W - r; if (vy[i] > 0.0) vy[i] = -rail * vy[i] }
+        if (y[i] < r) { y[i] = r; if (vy[i] < 0.0) vy[i] = -railY * vy[i] }
+        if (y[i] > t.W - r) { y[i] = t.W - r; if (vy[i] > 0.0) vy[i] = -railY * vy[i] }
       }
       for (i in 0 until n) {
         if (gone[i]) continue
@@ -160,10 +160,10 @@ object GiliSim {
       val alive = BooleanArray(n) { true }
       val lg = BooleanArray(n) { it > 0 && legal(sc.group, tracks[it - 1].type) }
       val angle = atan2((s.gy - cue.y).toDouble(), (s.gx - cue.x).toDouble())
-      val rail = Physics.eN.toDouble().coerceIn(0.5, 1.0)
+      val rail = Physics.eFor(true).toDouble().coerceIn(0.5, 1.0); val railY = Physics.eFor(false).toDouble().coerceIn(0.5, 1.0)
       val tIdx = ti + 1
       fun evalAt(pw: Int, ang: Double): DoubleArray {
-        val o = simulate(table, x, y, alive, ang, pw / 100.0 * speedAt100, rail)
+        val o = simulate(table, x, y, alive, ang, pw / 100.0 * speedAt100, rail, railY)
         var v = 0.0
         val cueP = o.gone[0]
         if (cueP) v -= 8.0

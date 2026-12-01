@@ -16,10 +16,11 @@ import kotlin.math.min
 // نافذة التصويب: نافذة عائمة مستقلة وثابتة (قابلة للسحب والطيّ) تعرض الطاولة مصغّرة وتحليل التصويبة.
 // ترسم دائماً من المشهد الدائم (Scene) فلا تختفي عند تحريك الكرات أو بعد الضربة، وتتحدّث تدريجياً فقط.
 class AimPanel(private val ctx: Context, private val wm: WindowManager, private val screen: () -> Pair<Int, Int>,
-               private val prefs: Prefs, private val onSelect: (Int) -> Unit, private val onPick: (Int) -> Unit) {
+               private val prefs: Prefs, private val onSelect: (Int) -> Unit, private val onPick: (Int) -> Unit,
+               private val onRoute: (Int) -> Unit) {
   private val dn = ctx.resources.displayMetrics.density
   private fun dp(v: Int) = (v * dn).toInt()
-  private val pw = dp(264); private val ph = dp(206); private val hh = dp(28)
+  private val pw = dp(264); private val ph = dp(246); private val hh = dp(28)
   private var collapsed = prefs.panelCollapsed
   private var shown = false
   var scene: Scene? = null
@@ -62,6 +63,7 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
     private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
     private val path = Path()
     private val chipRects = ArrayList<RectF>()
+    private val routeRects = ArrayList<RectF>()   // أزرار نوع المسار: تلقائي / مباشر / ارتداد
     private var sx = 0f; private var sy = 0f; private var ox = 0; private var oy = 0; private var moved = false
     private val blue = 0xFF40C4FF.toInt()
 
@@ -101,7 +103,7 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
       cv.drawText("نافذة التصويب" + (if (sc != null && sc.has() && !fresh) "  (آخر حالة)" else ""), 26 * dn, hh / 2f + 4.5f * dn, tp)
       tp.textAlign = Paint.Align.CENTER; tp.textSize = 15 * dn
       cv.drawText(if (collapsed) "▴" else "▾", W - 18 * dn, hh / 2f + 5 * dn, tp)
-      chipRects.clear()
+      chipRects.clear(); routeRects.clear()
       if (collapsed) return
       if (sc == null || !sc.has() || sc.cal == null) {
         tp.textSize = 12 * dn; tp.color = Color.argb(200, 255, 255, 255)
@@ -134,7 +136,10 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
       if (sel != null) {
         p.color = Color.GREEN; p.strokeWidth = lw * 1.2f
         if (sel.bx.isNaN()) cv.drawLine(mapX(sel.tx), mapY(sel.ty), mapX(sel.px), mapY(sel.py), p)
-        else { cv.drawLine(mapX(sel.tx), mapY(sel.ty), mapX(sel.bx), mapY(sel.by), p); cv.drawLine(mapX(sel.bx), mapY(sel.by), mapX(sel.px), mapY(sel.py), p) }
+        else {
+          cv.drawLine(mapX(sel.tx), mapY(sel.ty), mapX(sel.bx), mapY(sel.by), p); cv.drawLine(mapX(sel.bx), mapY(sel.by), mapX(sel.px), mapY(sel.py), p)
+          f.color = Color.WHITE; cv.drawCircle(mapX(sel.bx), mapY(sel.by), 2.4f * dn, f)   // نقطة الارتداد على الجدار
+        }
       }
       // الكرات
       for (t in sc.tracks) {
@@ -144,6 +149,7 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
         if (t.type == Analyzer.T_STRIPE) { p.color = Color.WHITE; p.strokeWidth = 1.2f * dn; cv.drawCircle(bx, by, rb * 0.55f, p) }
         if (t.type == Analyzer.T_EIGHT) { p.color = Color.WHITE; p.strokeWidth = 1f * dn; cv.drawCircle(bx, by, rb, p) }
         if (sel != null && hypot(t.x - sel.tx, t.y - sel.ty) < 0.5f) { p.color = Color.GREEN; p.strokeWidth = 1.8f * dn; cv.drawCircle(bx, by, rb + 2 * dn, p) }
+        if (t.id == sc.manualTarget) { p.color = 0xFFF2B632.toInt(); p.strokeWidth = 1.6f * dn; cv.drawCircle(bx, by, rb + 4.5f * dn, p) }   // اخترتها بيدك
       }
       // النصوص
       var ty = hh + 118 * dn + 18 * dn
@@ -151,7 +157,7 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
       if (sel != null) {
         val i = sc.selIndex()
         tp.color = Color.WHITE
-        cv.drawText("ضربة ${i + 1}/${sc.shots.size} • قطع ${sel.cut.toInt()}° • قوة ${sel.power}%" + (if (sel.bx.isNaN()) "" else " • جدار") + (if (sel.scratch) " • ⚠" else ""), W / 2, ty, tp)
+        cv.drawText("ضربة ${i + 1}/${sc.shots.size} • قطع ${sel.cut.toInt()}° • قوة ${sel.power}%" + (if (sel.bx.isNaN()) " • مباشر" else " • ارتداد " + Planner.wallName(sel.wall) + " " + Planner.bankAngle(sel).toInt() + "°") + (if (sel.scratch) " • ⚠" else ""), W / 2, ty, tp)
         ty += 16 * dn
         // انحراف خطك عن المثالي — يُحسب من الاتجاه الحالي للبيضاء
         val cue = sc.cue()
@@ -169,8 +175,9 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
         // أزرار اختيار الضربة
         val n = sc.shots.size; val cw = 30 * dn; val chh = 22 * dn; val gap = 6 * dn
         var cx0 = W / 2 - (n * cw + (n - 1) * gap) / 2
+        val shotBottom = ph - 6 * dn - 20 * dn - 4 * dn
         for (k in 0 until n) {
-          val rc = RectF(cx0, ph - chh - 6 * dn, cx0 + cw, ph - 6 * dn)
+          val rc = RectF(cx0, shotBottom - chh, cx0 + cw, shotBottom)
           chipRects.add(rc)
           f.color = if (k == i) 0xFFF2B632.toInt() else 0x44FFFFFF
           cv.drawRoundRect(rc, 8 * dn, 8 * dn, f)
@@ -181,6 +188,20 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
       } else {
         tp.color = Color.argb(210, 255, 255, 255)
         cv.drawText(if (sc.status.isNotEmpty()) sc.status else "لا توجد ضربة واضحة", W / 2, ty, tp)
+      }
+      // نوع مسار الكرة الهدف: تلقائي (مباشر إن وُجد) • مباشر فقط • ارتداد من الجدار فقط — يظهر دائماً حتى لو لا ضربات
+      val labels = arrayOf("تلقائي", "مباشر", "ارتداد")
+      val rw = 70 * dn; val rh = 20 * dn; val rg = 6 * dn
+      var rx = W / 2 - (3 * rw + 2 * rg) / 2
+      for (m in 0 until 3) {
+        val rc = RectF(rx, ph - 6 * dn - rh, rx + rw, ph - 6 * dn)
+        routeRects.add(rc)
+        val on = sc.routeMode == m
+        f.color = if (on) 0xFF2ECC71.toInt() else 0x44FFFFFF
+        cv.drawRoundRect(rc, 8 * dn, 8 * dn, f)
+        tp.color = if (on) 0xFF0B3D2A.toInt() else Color.WHITE; tp.textSize = 11.5f * dn
+        cv.drawText(labels[m], rc.centerX(), rc.centerY() + 4f * dn, tp)
+        rx += rw + rg
       }
     }
 
@@ -200,8 +221,10 @@ class AimPanel(private val ctx: Context, private val wm: WindowManager, private 
           if (moved) { prefs.px = lp.x; prefs.py = lp.y }
           else if (e.y < hh && e.x > pw - 44 * dn) setCollapsed(!collapsed)
           else if (!collapsed) {
+            val rk = routeRects.indexOfFirst { it.contains(e.x, e.y) }
             val k = chipRects.indexOfFirst { it.contains(e.x, e.y) }
-            if (k >= 0) onSelect(k)
+            if (rk >= 0) onRoute(rk)
+            else if (k >= 0) onSelect(k)
             else if (e.y > hh) {
               // لمسة على كرة هدف = اختيار ضربتها؛ لمسة على فراغ = الضربة التالية
               // لمسة على أي كرة = اختيارها هدفاً يدوياً (لمسها ثانية أو لمس البيضاء = رجوع للتلقائي)؛ لمسة على فراغ = الضربة التالية

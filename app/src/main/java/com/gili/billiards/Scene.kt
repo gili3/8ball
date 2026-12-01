@@ -36,6 +36,11 @@ class Scene {
   var status = ""
   var unknown = 0
   var manualTarget = -1         // كرة هدف اخترتها بيدك من نافذة التصويب (-1 = تلقائي حسب المجموعة)
+  var routeMode = 0             // نوع مسار الكرة الهدف: 0 تلقائي، 1 مباشر فقط، 2 ارتداد فقط
+  var aimPickId = -1            // الكرة التي يشير إليها خط التصويب الحيّ الآن (-1 = لا شيء)
+  var aimPickSince = 0L         // منذ متى يثبت التصويب على هذه الكرة
+  var aimIgnoreAngle = Float.NaN // بعد لمس كرة يدوياً نتجاهل التصويب القديم حتى يتحرك خط اللعبة فعلاً
+  var noShot = ""                // سبب غياب الضربات حين يكون مرتبطاً بنوع المسار المختار (مباشر/ارتداد)
   var frozen = false            // الكرات تتحرك الآن: نُبقي آخر خطوط مستقرة باهتة حتى تسكن
   var moved = 0                 // عدد الكرات التي تحرّكت في آخر دمج (لاكتشاف ضربة حقيقية)
 
@@ -44,7 +49,7 @@ class Scene {
 
   fun clearAll() {
     tracks.clear(); cueId = -1; shots = emptyList(); selKey = -1; aimAngle = Float.NaN
-    aimRes = null; aimIsLive = false; frozen = false; manualTarget = -1; version++; status = ""; unknown = 0
+    aimRes = null; aimIsLive = false; frozen = false; manualTarget = -1; aimPickId = -1; aimPickSince = 0L; aimIgnoreAngle = Float.NaN; noShot = ""; version++; status = ""; unknown = 0
   }
 
   // يطابق كرات التحليل الجديد مع المتتبَّعة. يرجع true إن تغيّر شيء فعلاً (كرة تحرّكت/أُضيفت/حُذفت)

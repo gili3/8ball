@@ -82,6 +82,7 @@ class AssistService : Service() {
     if (i.action == "toggle") { if (running) togglePause(); return START_NOT_STICKY }
     if (proj != null) return START_NOT_STICKY
     Physics.eN = prefs.eN
+    Physics.restoreAxes(if (prefs.eX > 0f) prefs.eX else Float.NaN, if (prefs.eY > 0f) prefs.eY else Float.NaN)
     GiliSim.speedAt100 = prefs.speedAt100.toDouble()
     ShotModel.load(File(filesDir, "shotmodel.json"))
     nm = getSystemService(NotificationManager::class.java)
@@ -107,9 +108,9 @@ class AssistService : Service() {
         FLAG_NOT_TOUCHABLE or FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
       lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
       wm.addView(view, lp)
-      panel = AimPanel(this, wm, { size() }, prefs, { k -> if (k < 0) next() else { scene.select(k); Planner.refreshAim(scene, SystemClock.uptimeMillis()); updateAim(); val (t, c) = describe(); status(t, c) } }, { id -> pickTarget(id) })
+      panel = AimPanel(this, wm, { size() }, prefs, { k -> if (k < 0) next() else { scene.select(k); Planner.refreshAim(scene, SystemClock.uptimeMillis()); updateAim(); val (t, c) = describe(); status(t, c) } }, { id -> pickTarget(id) }, { m -> setRoute(m) })
       panel.scene = scene
-      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); val (t, c) = describe(); status(t, c) }, { toggleCalib() }, { startFix() }, { togglePanel() }, { toggleMode() }, { captureDebug() }, { toggleTurn() })
+      bubble = Bubble(this, wm, { size() }, { togglePause() }, { next() }, { stopSelf() }, { }, prefs, { applySettings(); val (t, c) = describe(); status(t, c) }, { toggleCalib() }, { startFix() }, { togglePanel() }, { toggleMode() }, { captureDebug() }, { toggleTurn() }, { setRoute((scene.routeMode + 1) % 3) }, { startPick() })
       bubble.show()
       applySettings()
       setupDisplay()
@@ -176,11 +177,12 @@ class AssistService : Service() {
     val s = scene.shots
     if (s.isEmpty()) return msg to Bubble.AMBER
     val k = scene.selIndex(); val x = s[k]
-    val head = (if (scene.manualTarget >= 0) "🎯 يدوي | " else "") + "ضربة ${k + 1}/${s.size}"
-    return ("$head | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد") + (if (x.scratch) " | ⚠ البيضاء" else "") + throwHint(x) + note) to Bubble.GREEN
+    val head = (if (scene.manualTarget >= 0) "🎯 يدوي | " else "") + (if (scene.routeMode == 1) "[مباشر] " else if (scene.routeMode == 2) "[ارتداد] " else "") + "ضربة ${k + 1}/${s.size}"
+    return ("$head | قطع ${x.cut.toInt()}° | قوة ${x.power}%" + (if (x.bx.isNaN()) "" else " | ارتداد " + Planner.wallName(x.wall) + " " + Planner.bankAngle(x).toInt() + "°") + (if (x.scratch) " | ⚠ البيضاء" else "") + throwHint(x) + note) to Bubble.GREEN
   }
 
   private fun refreshViews() {
+    if (::bubble.isInitialized) bubble.setRouteLabel(scene.routeMode)
     view.scene = scene; view.aimText = panelAimText; view.aimCol = panelAimCol; view.invalidate()
     if (::panel.isInitialized) { panel.aimText = panelAimText; panel.aimCol = panelAimCol; panel.refresh() }
   }
@@ -194,18 +196,82 @@ class AssistService : Service() {
     val (t, c) = describe(); status(t, c)
   }
 
-  // اختيار كرة الهدف يدوياً (مؤقتاً بدل الاعتماد على تصنيف مصمتة/مخططة)
+  // اختيار كرة الهدف يدوياً بلمسها في نافذة التصويب (لمس المحدَّدة أو البيضاء = رجوع للاقتراح التلقائي).
+  // بعد اللمس نتجاهل خط التصويب القديم حتى يتحرك خط اللعبة فعلاً (وإلا يعيدك التصويب القديم للكرة السابقة)
   private fun pickTarget(id: Int) {
+    scene.aimIgnoreAngle = if (scene.aimIsLive) scene.aimAngle else Float.NaN
+    applyTarget(if (id == scene.cueId || id == scene.manualTarget) -1 else id, fromAim = false)
+  }
+
+  // يطبّق اختيار الكرة: يعيد نوع المسار إلى «تلقائي» (كرة جديدة = مسار جديد) ثم يعيد الحساب.
+  // fromAim: اختيار من التصويب؛ إن لم يوجد للكرة مسار صالح نُبقي الاختيار السابق بدل إظهار شاشة فارغة.
+  private fun applyTarget(id: Int, fromAim: Boolean) {
     val now = SystemClock.uptimeMillis()
-    if (id == scene.cueId || id == scene.manualTarget) scene.manualTarget = -1 else scene.manualTarget = id
+    val prevManual = scene.manualTarget; val prevRoute = scene.routeMode; val prevSel = scene.selKey
+    scene.manualTarget = id; scene.routeMode = 0
     scene.selKey = -1
     if (scene.has()) Planner.replan(scene, now)
+    if (fromAim && scene.shots.isEmpty()) {
+      scene.manualTarget = prevManual; scene.routeMode = prevRoute; scene.selKey = prevSel
+      if (scene.has()) Planner.replan(scene, now)
+      updateAim(); refreshViews()
+      return
+    }
     updateAim()
     if (scene.shots.isEmpty()) {
       val t = if (scene.manualTarget >= 0) "🎯 لا توجد ضربة لهذه الكرة — المس كرة أخرى" else "لا توجد ضربة واضحة"
       scene.status = t; status(t, Bubble.AMBER)
     } else { val (t, c) = describe(); status(t, c) }
     refreshViews()
+  }
+
+  // وضع اللمس: طبقة شفافة تلتقط لمسة واحدة على كرة في شاشة اللعبة، ثم تُغلق (أو بعد 8 ثوانٍ)
+  private var pickView: PickView? = null
+  private fun startPick() {
+    if (pickView != null || !::wm.isInitialized) return
+    if (!scene.has()) { Toast.makeText(this, "لا توجد كرات محلَّلة بعد — انتظر ثانية", Toast.LENGTH_SHORT).show(); return }
+    val pv = PickView(this, scene, { id -> endPick(); pickTarget(id) }, { endPick() })
+    val lp = WindowManager.LayoutParams(-1, -1, TYPE_APPLICATION_OVERLAY,
+      FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
+    lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    wm.addView(pv, lp); pickView = pv
+    h.postDelayed({ if (pickView === pv) endPick() }, 8000)
+  }
+
+  private fun endPick() {
+    pickView?.let { runCatching { wm.removeView(it) } }
+    pickView = null
+  }
+
+  // نوع مسار الكرة الهدف: 0 تلقائي • 1 مباشر فقط • 2 ارتداد (جدار) فقط
+  private fun setRoute(mode: Int) {
+    scene.routeMode = mode.coerceIn(0, 2)
+    scene.selKey = -1
+    if (scene.has()) Planner.replan(scene, SystemClock.uptimeMillis())
+    updateAim()
+    if (scene.shots.isEmpty()) {
+      val t = if (scene.noShot.isNotEmpty()) scene.noShot else "لا توجد ضربة واضحة"
+      scene.status = t; status(t, Bubble.AMBER)
+    } else { val (t, c) = describe(); status(t, c) }
+    refreshViews()
+  }
+
+  // التصويب نحو كرة = اختيارها هدفاً: يجب أن يثبت خط اللعبة على كرة غير المحدَّدة نحو 0.8 ثانية،
+  // وأن يكون قد تحرّك عن آخر لمسة يدوية. لا نفعل شيئاً أثناء حركة الكرات.
+  private fun aimPick(now: Long) {
+    if (scene.frozen || !scene.aimIsLive || scene.cueId < 0) return
+    val id = Planner.aimedBall(scene)
+    if (id < 0) { scene.aimPickId = -1; return }
+    if (!scene.aimIgnoreAngle.isNaN()) {
+      if (angDiff(scene.aimAngle, scene.aimIgnoreAngle) < 1.5) return
+      scene.aimIgnoreAngle = Float.NaN
+    }
+    val cur = scene.selShot()?.let { it.key / 100 } ?: -1
+    if (id == cur) { scene.aimPickId = id; scene.aimPickSince = Long.MAX_VALUE; return }
+    if (id != scene.aimPickId) { scene.aimPickId = id; scene.aimPickSince = now; return }
+    if (now - scene.aimPickSince < 800L) return          // لم يثبت بعد (أو جرّبناه ولا مسار له: Long.MAX_VALUE)
+    scene.aimPickSince = Long.MAX_VALUE                  // نجرّب مرة واحدة لكل ثبات؛ لا إعادة محاولة حتى يتحرك التصويب
+    applyTarget(id, fromAim = true)
   }
 
   private fun togglePanel() {
@@ -272,7 +338,7 @@ class AssistService : Service() {
       } else if (oppShown) {
         oppShown = false; lastAnalysis = 0L; status("جارٍ التحليل...", Bubble.AMBER)
       }
-      if (!paused && !(prefs.turnOnly && opponentTurn) && !calibrating && !fixing && !busy && last != null && rawCur >= 0 && now - lastAnalysis > (if (scene.has()) 400 else 700) && (changedSince || now - lastAnalysis > 3000)) {
+      if (!paused && !(prefs.turnOnly && opponentTurn) && !calibrating && !fixing && pickView == null && !busy && last != null && rawCur >= 0 && now - lastAnalysis > (if (scene.has()) 400 else 700) && (changedSince || now - lastAnalysis > 3000)) {
         lastAnalysis = now; busy = true; changedSince = false
         val a = last!!; val g = gen; val gw = lgw; val gh = lgh
         val S = Analyzer.S
@@ -331,11 +397,18 @@ class AssistService : Service() {
     scene.merge(r.balls, r.cue, rr, true)
     // ضربة حقيقية (كرتان أو أكثر تحرّكتا دفعة واحدة): تصحيحات 🛠 القديمة لم تعد صالحة
     if (scene.moved >= 2 && overrides.isNotEmpty()) overrides.clear()
+    // ضربة حقيقية: اختيارك اليدوي (كرة/نوع مسار) انتهى؛ يعود الاقتراح التلقائي للدور التالي
+    if (scene.moved >= 2) { scene.manualTarget = -1; scene.routeMode = 0; scene.aimIgnoreAngle = Float.NaN; scene.aimPickId = -1 }
     scene.unknown = r.unknown
     // تجارب الفيزياء: عيّنة معامل ارتداد من خط اللعبة (كرات ساكنة، مرة كل 0.7 ث)
     if (!r.eSample.isNaN() && !scene.frozen && moved0(scene) && now - lastLearn > 700) {
       lastLearn = now
-      if (Physics.addEsample(r.eSample)) { prefs.eN = Physics.eN; pendingReplan = true }
+      if (Physics.addEsample(r.eSample, r.eAxis)) {
+        prefs.eN = Physics.eN
+        prefs.eX = if (Physics.sampleCountX >= 8) Physics.eX else 0f      // لا نحفظ محوراً لم يُقَس فعلاً
+        prefs.eY = if (Physics.sampleCountY >= 8) Physics.eY else 0f
+        pendingReplan = true
+      }
     }
     scene.lastUpdate = now
     // خط اتجاه البيضاء: الحي من اللعبة، وإلا نحتفظ بآخر زاوية 2.5 ثانية، وإلا يُرسم الاتجاه المقترح — لا يغيب أبداً
@@ -363,6 +436,8 @@ class AssistService : Service() {
     }
     // الخطوط ثابتة: لا نعيد التخطيط بسبب العصا أو ضجيج الكشف، إلا (1) لا ضربات بعد، (2) أول 1.5 ث بعد أول تخطيط (اكتمال الكشف)،
     // (3) بعد ضربة حقيقية (الكرات تحرّكت ثم سكنت) — عندها يتجه الأخضر للهدف الجديد
+    Planner.refreshAim(scene, now)                    // مسار التصويب الحالي (لمعرفة الكرة التي تُصوّب عليها)
+    aimPick(now)                                      // التصويب نحو كرة أخرى بثبات = اختيارها هدفاً
     val fresh = scene.shots.isEmpty() || pendingReplan || scene.frozen
     val need = fresh || (scene.version != v0 && now - planAt < 1500)
     scene.frozen = false; pendingReplan = false
@@ -371,7 +446,7 @@ class AssistService : Service() {
       Planner.replan(scene, now)
       note = if (scene.unknown > 0) " | ⚠ ${scene.unknown} كرة غير مصنّفة (🛠)" else ""
       if (scene.shots.isEmpty()) {
-        scene.status = if (r.msg.isNotEmpty()) r.msg else "لا توجد ضربة واضحة"
+        scene.status = if (scene.noShot.isNotEmpty()) scene.noShot else if (r.msg.isNotEmpty()) r.msg else "لا توجد ضربة واضحة"
         status(scene.status, Bubble.AMBER)
       } else { val (t, c) = describe(); status(t, c) }
     } else {
@@ -479,7 +554,7 @@ class AssistService : Service() {
     val mode = if (prefs.calibStr != null) "manual" else if (prefs.autoCal) "auto" else "fixed"
     val info = "mode=$mode r=${"%.1f".format(r)} balls=${tr.size} shots=${scene.shots.size} aim=" +
       (if (scene.aimAngle.isNaN()) "none" else "%.2f".format(Math.toDegrees(scene.aimAngle.toDouble()))) + (if (scene.aimIsLive) " live" else " saved") +
-      " turn=" + (if (opponentTurn) "opp" else "me/unknown") + " frozen=${scene.frozen} ms=$lastMs manual=${scene.manualTarget} lock=${calLock.locked != null} rl=${"%.1f".format(rLocked)} cal=[${tableModel?.report ?: "none"}] e=${"%.3f".format(Physics.eN)}/${Physics.sampleCount}"
+      " turn=" + (if (opponentTurn) "opp" else "me/unknown") + " frozen=${scene.frozen} ms=$lastMs manual=${scene.manualTarget} lock=${calLock.locked != null} rl=${"%.1f".format(rLocked)} cal=[${tableModel?.report ?: "none"}] e=${"%.3f".format(Physics.eN)}/${Physics.sampleCount} ex=${"%.3f".format(Physics.eX)}/${Physics.sampleCountX} ey=${"%.3f".format(Physics.eY)}/${Physics.sampleCountY} route=${scene.routeMode}"
     val ts = System.currentTimeMillis()
     Thread {
       try {
@@ -643,6 +718,7 @@ class AssistService : Service() {
     h.removeCallbacksAndMessages(null)
     calibView?.let { runCatching { wm.removeView(it) } }
     fixView?.let { runCatching { wm.removeView(it) } }
+    pickView?.let { runCatching { wm.removeView(it) } }
     if (::bubble.isInitialized) bubble.hide()
     if (::panel.isInitialized) panel.hide()
     if (::view.isInitialized) runCatching { wm.removeView(view) }

@@ -75,9 +75,9 @@ object Geo {
       val hitX = twx <= twy; val hitY = twy <= twx
       val deg = if (hitX) atan2(abs(uy), abs(ux)) else atan2(abs(ux), abs(uy))
       bnc.add(x); bnc.add(y); bnc.add(Math.toDegrees(deg.toDouble()).toFloat())
-      val e = Physics.eN
-      if (hitX) ux = -ux * e
-      if (hitY) uy = -uy * e
+      // معامل الارتداد لكل محور على حدة (المقيس من اللعبة): جدار عمودي يحكم x، وأفقي يحكم y
+      if (hitX) ux = -ux * Physics.eFor(true)
+      if (hitY) uy = -uy * Physics.eFor(false)
       val nl2 = hypot(ux, uy); ux /= nl2; uy /= nl2
       nb++
     }

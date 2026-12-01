@@ -32,7 +32,9 @@ class Bubble(
   private val onPanel: () -> Unit,
   private val onMode: () -> Unit,
   private val onShot: () -> Unit,
-  private val onTurn: () -> Unit
+  private val onTurn: () -> Unit,
+  private val onRoute: () -> Unit,
+  private val onPickBall: () -> Unit
 ) {
   companion object {
     const val GREEN = 0xFF2ECC71.toInt()
@@ -61,6 +63,10 @@ class Bubble(
   // وضع المعايرة: 📌 ثابتة (الافتراضي) / 🔍 تلقائية
   private val shotBtn = circle("📸", OFF) { collapsePanel(); onShot() }
   private val turnBtn = circle("👤", OFF) { onTurn() }
+  // نوع المسار: A تلقائي • → مباشر فقط • ⤴ ارتداد فقط
+  private val routeBtn = circle("A", OFF) { onRoute() }
+  // وضع اختيار الكرة باللمس على شاشة اللعبة
+  private val pickBtn = circle("👆", OFF) { collapsePanel(); onPickBall() }
   private val modeBtn = circle("📌", OFF) { collapsePanel(); onMode() }
   private val head = FrameLayout(ctx).apply {
     background = ring; elevation = dp(6).toFloat()
@@ -77,6 +83,10 @@ class Bubble(
       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
       addView(solidBtn); addView(stripeBtn); addView(eightBtn); addView(modeBtn); addView(turnBtn)
       addView(circle("✕", 0xFFC0392B.toInt()) { onClose() })
+    })
+    addView(LinearLayout(ctx).apply {
+      orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+      addView(pickBtn); addView(routeBtn); addView(circle("⏭", OFF) { onNext() })
     })
   }
   // LTR دائماً حتى لا ينقلب المكان في واجهة عربية
@@ -176,6 +186,11 @@ class Bubble(
     lp.x = (lp.x + shift).coerceIn(0, max(0, sw - size)); shift = 0
     if (shown) wm.updateViewLayout(root, lp)
     savePos()
+  }
+
+  fun setRouteLabel(m: Int) {
+    routeBtn.text = when (m) { 1 -> "→"; 2 -> "⤴"; else -> "A" }
+    tint(routeBtn, if (m == 0) OFF else ON)
   }
 
   fun update() = refresh()

@@ -41,6 +41,13 @@ class Prefs(c: Context) {
   var eN: Float
     get() = sp.getFloat("en", 1f).coerceIn(Physics.E_MIN, Physics.E_MAX)
     set(v) { sp.edit().putFloat("en", v).apply() }
+  // معامل ارتداد كل محور على حدة (جدران عمودية x / أفقية y)؛ 0 = لم يُتعلَّم بعد
+  var eX: Float
+    get() = sp.getFloat("enx", 0f)
+    set(v) { sp.edit().putFloat("enx", v).apply() }
+  var eY: Float
+    get() = sp.getFloat("eny", 0f)
+    set(v) { sp.edit().putFloat("eny", v).apply() }
   // سرعة العصا (م/ث) عند قوة 100%: عايِرها حسب عصاك (3 إلى 8)
   var speedAt100: Float
     get() = sp.getFloat("spd100", 5f).coerceIn(3f, 8f)

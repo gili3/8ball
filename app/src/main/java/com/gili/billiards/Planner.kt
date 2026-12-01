@@ -38,13 +38,14 @@ object Planner {
   // يعيد حساب الضربات + خط التصويب، ويُبقي الاختيار الحالي إن بقيت الضربة صالحة
   fun replan(sc: Scene, now: Long) {
     val cue = sc.cue()
+    sc.noShot = ""
     if (cue == null || sc.r <= 0f || sc.pockets.isEmpty()) { sc.shots = emptyList(); return }
     val r = sc.r; val W = (sc.cal?.let { it.r - it.l } ?: 1000f)
     val cx = cue.x; val cy = cue.y
     val others = sc.tracks.filter { it.confirmed && it.id != cue.id }
     val lx = sc.lx; val hx = sc.hx; val ly = sc.ly; val hy = sc.hy
     val out = ArrayList<Pair<Float, Shot>>()
-    val e = Physics.eN
+    val eXv = Physics.eFor(true); val eYv = Physics.eFor(false)   // معامل الارتداد لكل محور (المقيس من اللعبة)
     for (t in targets(sc)) {
       val tx = t.x; val ty = t.y
       for ((pi, p0) in sc.pockets.withIndex()) {
@@ -55,10 +56,10 @@ object Planner {
         val p = Pk(p0.x - p0.ay * lat * off, p0.y + p0.ax * lat * off, p0.ax, p0.ay, p0.minQ)
         for (wl in 0..4) {
           var ax = p.x; var ay = p.y
-          if (wl == 1) ax = Physics.unfold(p.x, lx, e)
-          if (wl == 2) ax = Physics.unfold(p.x, hx, e)
-          if (wl == 3) ay = Physics.unfold(p.y, ly, e)
-          if (wl == 4) ay = Physics.unfold(p.y, hy, e)
+          if (wl == 1) ax = Physics.unfold(p.x, lx, eXv)
+          if (wl == 2) ax = Physics.unfold(p.x, hx, eXv)
+          if (wl == 3) ay = Physics.unfold(p.y, ly, eYv)
+          if (wl == 4) ay = Physics.unfold(p.y, hy, eYv)
           val dl = hypot(ax - tx, ay - ty); if (dl < 1f) continue
           val ux = (ax - tx) / dl; val uy = (ay - ty) / dl
           var bx = Float.NaN; var by = Float.NaN
@@ -94,7 +95,7 @@ object Planner {
           val pw = (30 + 70 * (vl + dl) / (1.5f * W) + (if (wl > 0) 10 else 0)).toInt().coerceIn(20, 100)
           val s = Shot(cx, cy, gx, gy, tx, ty, p.x, p.y, r,
             Math.toDegrees(acos(cos.toDouble().coerceIn(-1.0, 1.0))).toFloat(), pw, bx, by)
-          s.key = shotKey(t.id, pi, wl); s.pocketIdx = pi
+          s.key = shotKey(t.id, pi, wl); s.pocketIdx = pi; s.wall = wl
           out.add(sco to s)
         }
        }
@@ -105,9 +106,20 @@ object Planner {
       for (c in out) { val k = c.second.key; val b = best[k]; if (b == null || c.first > b.first) best[k] = c }
       out.clear(); out.addAll(best.values)
     }
-    // ضربة الجدار (ارتداد) تُعرض فقط إن لم توجد أي ضربة مباشرة
+    // نوع المسار: تلقائي (مباشر إن وُجد وإلا ارتداد) • مباشر فقط • ارتداد (جدار) فقط — حسب اختيارك
     val direct = out.filter { it.second.bx.isNaN() }
-    val pool = if (direct.isNotEmpty()) direct else out
+    val banks = out.filter { !it.second.bx.isNaN() }
+    val pool = when (sc.routeMode) {
+      1 -> direct
+      2 -> banks
+      else -> if (direct.isNotEmpty()) direct else out
+    }
+    sc.noShot = when {
+      pool.isNotEmpty() -> ""
+      sc.routeMode == 1 && banks.isNotEmpty() -> "لا مسار مباشر لهذه الكرة — جرّب «ارتداد»"
+      sc.routeMode == 2 && direct.isNotEmpty() -> "لا مسار بارتداد لهذه الكرة — جرّب «مباشر»"
+      else -> ""
+    }
     val pkp = sc.pockets.map { it.x to it.y }
     val oballs = others.map { Ball(it.x, it.y, r, it.type, it.sc) }
     // اتجاه البيضاء بعد الاصطدام (بلا دوران) + هل تدخل جيباً (خطأ)
@@ -146,6 +158,32 @@ object Planner {
     if (pick.none { it.key == sc.selKey }) sc.selKey = pick.firstOrNull()?.key ?: -1
     refreshAim(sc, now)
   }
+
+  // الكرة التي يشير إليها خط التصويب الحيّ من اللعبة الآن (أول كرة يصطدم بها) — معرّفها أو -1
+  fun aimedBall(sc: Scene): Int {
+    if (!sc.aimIsLive || sc.r <= 0f) return -1
+    val ar = sc.aimRes ?: return -1
+    if (ar.obj.size < 2 || ar.gx.isNaN()) return -1
+    var bid = -1; var bd = Float.MAX_VALUE
+    for (t in sc.tracks) {
+      if (!t.confirmed || t.id == sc.cueId) continue
+      val d = hypot(t.x - ar.obj[0], t.y - ar.obj[1])
+      if (d < bd) { bd = d; bid = t.id }
+    }
+    return if (bid >= 0 && bd <= 0.6f * sc.r) bid else -1
+  }
+
+  // زاوية سقوط الكرة الهدف على الجدار (درجات عن عمود الجدار) لضربة ارتداد؛ NaN للمباشرة
+  fun bankAngle(s: Shot): Float {
+    if (s.bx.isNaN()) return Float.NaN
+    val dx = abs(s.bx - s.tx); val dy = abs(s.by - s.ty)
+    if (dx < 1e-3f && dy < 1e-3f) return Float.NaN
+    val vertical = s.wall == 1 || s.wall == 2     // جدار يسار/يمين: عموده محور x
+    val deg = if (vertical) atan2(dy, dx) else atan2(dx, dy)
+    return Math.toDegrees(deg.toDouble()).toFloat()
+  }
+
+  fun wallName(w: Int): String = when (w) { 1 -> "الأيسر"; 2 -> "الأيمن"; 3 -> "العلوي"; 4 -> "السفلي"; else -> "" }
 
   // خط اتجاه البيضاء: الزاوية الحية من اللعبة، وإلا الأخيرة المحفوظة، وإلا اتجاه الضربة المحدَّدة — فلا يختفي أبداً
   fun refreshAim(sc: Scene, now: Long) {
