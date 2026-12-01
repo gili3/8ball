@@ -206,6 +206,7 @@ object GiliSim {
       if (ShotModel.loaded) bonus += (2.0 * (ShotModel.prob(ShotModel.features(tm, s)) - 0.5)).toFloat()
       return bonus.coerceIn(-3f, 3f)
     } catch (e: Exception) {
+      Diag.e("GiliSim.bonus", e)
       return 0f
     }
   }

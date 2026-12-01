@@ -39,11 +39,25 @@ private class B(val cx: Float, val cy: Float, val sc: Float)
 
 object Analyzer {
   const val S = 4
+
+  // مصفوفات عمل يُعاد استخدامها بين التحليلات (كل خيط له نسخته) بدل تخصيص ~5MB جديدة كل مرة.
+  // كلها تُصفَّر قبل الاستخدام وبالحجم المطلوب تماماً، ولا يتسرّب أي منها إلى نتيجة Analysis.
+  private class Scratch {
+    val f = arrayOfNulls<FloatArray>(4); val d = arrayOfNulls<DoubleArray>(4)
+    val b = arrayOfNulls<BooleanArray>(5); val i = arrayOfNulls<IntArray>(2)
+  }
+  private val scratch = ThreadLocal.withInitial { Scratch() }
+  private fun fl(k: Int, n: Int): FloatArray { val sc = scratch.get()!!; var a = sc.f[k]; if (a == null || a.size != n) { a = FloatArray(n); sc.f[k] = a } else a.fill(0f); return a }
+  private fun db(k: Int, n: Int): DoubleArray { val sc = scratch.get()!!; var a = sc.d[k]; if (a == null || a.size != n) { a = DoubleArray(n); sc.d[k] = a } else a.fill(0.0); return a }
+  private fun bl(k: Int, n: Int): BooleanArray { val sc = scratch.get()!!; var a = sc.b[k]; if (a == null || a.size != n) { a = BooleanArray(n); sc.b[k] = a } else a.fill(false); return a }
+  private fun ia(k: Int, n: Int): IntArray { val sc = scratch.get()!!; var a = sc.i[k]; if (a == null || a.size != n) { a = IntArray(n); sc.i[k] = a } else a.fill(0); return a }
+  /** تحرير مصفوفات العمل (عند نفاد الذاكرة أو إيقاف الخدمة). */
+  fun releaseScratch() { scratch.remove() }
   private fun seg(x: Float, y: Float, ax: Float, ay: Float, bx: Float, by: Float): Float = Geo.seg(x, y, ax, ay, bx, by)
 
   // مكوّنات متصلة (4 اتجاهات) من الخلايا الصحيحة في mask
   private fun comps(m: BooleanArray, gw: Int, gh: Int, x0: Int, y0: Int, x1: Int, y1: Int): List<IntArray> {
-    val seen = BooleanArray(m.size); val st = IntArray(m.size); val buf = IntArray(m.size)
+    val seen = bl(4, m.size); val st = ia(0, m.size); val buf = ia(1, m.size)
     val out = ArrayList<IntArray>()
     for (sy in y0..y1) for (sx in x0..x1) {
       val si = sy * gw + sx
@@ -70,7 +84,7 @@ object Analyzer {
     val n = gw * gh
     // 1) لون الطاولة: اللون السائد في وسط الشاشة (لأن الخلفية قد تكون الأكثر انتشاراً)
     val hv = FloatArray(3)
-    val H = FloatArray(n); val Sa = FloatArray(n); val V = FloatArray(n)
+    val H = fl(0, n); val Sa = fl(1, n); val V = fl(2, n)
     for (i in 0 until n) { Color.colorToHSV(pix[i], hv); H[i] = hv[0]; Sa[i] = hv[1]; V[i] = hv[2] }
     val cy0 = (gh * 0.3f).toInt(); val cy1 = (gh * 0.7f).toInt(); val cx0 = (gw * 0.3f).toInt(); val cx1 = (gw * 0.7f).toInt()
     val hist = IntArray(36); var tot = 0
@@ -96,9 +110,9 @@ object Analyzer {
     val ref = center + (so / nn).toFloat(); val sref = (ss / nn).toFloat(); val vref = (vs / nn).toFloat()
     // نموذج محلي للون الطاولة: يتحمّل التدرج في الإضاءة، ويفرّق كرات بلون قريب من القماش (أزرق على أزرق)
     val gw1 = gw + 1
-    val iC = DoubleArray(gw1 * (gh + 1)); val iH = DoubleArray(gw1 * (gh + 1))
-    val iS = DoubleArray(gw1 * (gh + 1)); val iV = DoubleArray(gw1 * (gh + 1))
-    val ho = FloatArray(n); val loose = BooleanArray(n)
+    val iC = db(0, gw1 * (gh + 1)); val iH = db(1, gw1 * (gh + 1))
+    val iS = db(2, gw1 * (gh + 1)); val iV = db(3, gw1 * (gh + 1))
+    val ho = fl(3, n); val loose = bl(0, n)
     for (y in 0 until gh) for (x in 0 until gw) {
       val i = y * gw + x
       var o = H[i] - ref
@@ -115,7 +129,7 @@ object Analyzer {
     }
     fun box(I: DoubleArray, xa: Int, ya: Int, xb: Int, yb: Int) = I[yb * gw1 + xb] - I[ya * gw1 + xb] - I[yb * gw1 + xa] + I[ya * gw1 + xa]
     val wr = 10
-    val felt = BooleanArray(n)
+    val felt = bl(1, n)
     for (y in 0 until gh) for (x in 0 until gw) {
       val i = y * gw + x
       if (!loose[i]) continue
@@ -162,7 +176,7 @@ object Analyzer {
     val tw = (x1 - x0).toFloat()
     fun near(x: Float, y: Float) = pk.any { hypot(x - it.first, y - it.second) < 0.035f * tw }
     // 3) كل ما ليس لون الطاولة داخل الحدود
-    val mask = BooleanArray(n)
+    val mask = bl(3, n)
     for (y in y0..y1) for (x in x0..x1) mask[y * gw + x] = !felt[y * gw + x]
     // 4) حجم الكرة = وسيط البقع المستديرة، وإلا نسبة من عرض الطاولة
     val ds = ArrayList<Float>()
@@ -181,7 +195,7 @@ object Analyzer {
     val re = max(1, (d * 0.33f).roundToInt())
     val offs = ArrayList<Int>()
     for (dy in -re..re) for (dx in -re..re) if (dx * dx + dy * dy <= re * re) offs.add(dy * gw + dx)
-    val er = BooleanArray(n)
+    val er = bl(2, n)
     for (y in y0 + re..y1 - re) for (x in x0 + re..x1 - re) {
       val i = y * gw + x
       if (!mask[i]) continue

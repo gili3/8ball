@@ -30,7 +30,7 @@ object ShotModel {
       }
       set(arr("mean"), arr("std"), arr("w"), o.getDouble("b"), o.optInt("n", 0))
       return loaded
-    } catch (e: Exception) { return false }
+    } catch (e: Exception) { Diag.e("ShotModel.load", e); return false }
   }
 
   // الميزات: زاوية القطع (راديان)، مسافة البيضاء←الشبحية، مسافة الهدف←الجيب (÷100 بوصة)، ضربة جدار، جيب جانبي، قطع×مسافة الجيب

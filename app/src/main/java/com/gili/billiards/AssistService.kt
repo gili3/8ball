@@ -10,6 +10,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.provider.MediaStore
 import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.io.FileOutputStream
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -38,7 +40,16 @@ class AssistService : Service() {
   private val h = Handler(Looper.getMainLooper())
   private var w = 0; private var sh = 0
   private var last: IntArray? = null; private var lgw = 0; private var lgh = 0
+  // busy يُقرأ ويُكتب من الخيط الرئيسي فقط (tick و onResult عبر h.post): لا يبدأ تحليل جديد قبل انتهاء السابق
   private var busy = false; private var gen = 0
+  // خيط واحد دائم للتحليل: يضمن عملية تحليل واحدة فقط في أي لحظة، بدل إنشاء Thread جديد لكل تحليل
+  private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "billiards-analyzer").apply { isDaemon = true }
+  }
+  // خيط منفصل لمهام الحفظ (لقطة التشخيص) حتى لا تؤخّر التحليل
+  private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "billiards-io").apply { isDaemon = true }
+  }
   private var paused = false
   private var lastAnalysis = 0L
   private var msg = "جارٍ التحليل..."
@@ -49,6 +60,9 @@ class AssistService : Service() {
   // نسختان من الإطار بالدقة الكاملة (واحدة يقرؤها التحليل والأخرى يكتبها المؤقت)
   private val raws = arrayOfNulls<ByteArray>(2)
   private var rawCur = -1; private var rawInUse = -1
+  // ثلاث نسخ من الإطار المصغّر تُدوَّر بدل تخصيص IntArray جديد كل 300ms: الحالي، والذي يقرؤه التحليل، والتالي
+  private val smalls = arrayOfNulls<IntArray>(3)
+  private var smallCur = -1; private var smallInUse = -1
   private var rawRs = 0; private var rawPs = 4; private var rawW = 0; private var rawH = 0
   private var calibrating = false
   private var calibView: CalibView? = null
@@ -117,7 +131,9 @@ class AssistService : Service() {
       running = true
       status(msg, Bubble.AMBER)
       h.postDelayed(::tick, 800)
-    } catch (e: Throwable) {
+    } catch (e: Exception) {
+      Diag.e("onStartCommand", e)
+      Toast.makeText(this, "تعذّر تشغيل المساعد", Toast.LENGTH_LONG).show()
       stopSelf()
     }
     return START_NOT_STICKY
@@ -144,6 +160,7 @@ class AssistService : Service() {
     scene.clearAll(); overrides.clear(); showTable = true; failStreak = 0
     calLock.reset(); rSamples.clear(); rLocked = 0f; tableModel = null
     if (::panel.isInitialized) panel.clamp()
+    if (::bubble.isInitialized) bubble.clamp()
     refreshViews()
   }
 
@@ -312,7 +329,12 @@ class AssistService : Service() {
           if (!paused && !calibrating && !fixing) {
             val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride
             val S = Analyzer.S; val gw = w / S; val gh = sh / S
-            val arr = IntArray(gw * gh)
+            val need0 = gw * gh
+            var si = 0
+            while (si == smallCur || si == smallInUse) si++
+            var arr = smalls[si]
+            if (arr == null || arr.size != need0) { arr = IntArray(need0); smalls[si] = arr }
+            smallCur = si
             for (y in 0 until gh) {
               val ro = y * S * rs
               for (x in 0 until gw) {
@@ -341,6 +363,7 @@ class AssistService : Service() {
       if (!paused && !(prefs.turnOnly && opponentTurn) && !calibrating && !fixing && pickView == null && !busy && last != null && rawCur >= 0 && now - lastAnalysis > (if (scene.has()) 400 else 700) && (changedSince || now - lastAnalysis > 3000)) {
         lastAnalysis = now; busy = true; changedSince = false
         val a = last!!; val g = gen; val gw = lgw; val gh = lgh
+        smallInUse = smallCur
         val S = Analyzer.S
         // نتجاهل الزر العائم ونافذة التصويب حتى لا تُحسبا ككرات
         val ex = ArrayList<Rect>()
@@ -351,14 +374,20 @@ class AssistService : Service() {
         val cal = prefs.calib(w, sh) ?: (if (prefs.autoCal) calLock.locked else null); val grp = prefs.group; val ovs = ArrayList(overrides)
         val hint = scene.cue()?.let { it.x to it.y }
         val ah = if (scene.aimIsLive) scene.aimAngle else Float.NaN
-        Thread {
+        analysisExecutor.execute {
           val t0 = SystemClock.uptimeMillis()
-          val r: Analysis = try { Analyzer.analyze(a, gw, gh, ex, cal, grp, fr, hint, ovs, ah) } catch (e: Throwable) { Analysis("تعذّر التحليل") }
+          val r: Analysis = try {
+            Analyzer.analyze(a, gw, gh, ex, cal, grp, fr, hint, ovs, ah)
+          } catch (e: OutOfMemoryError) {
+            Analyzer.releaseScratch(); Diag.e("analyze", e); Analysis("نفدت الذاكرة أثناء التحليل")
+          } catch (e: Exception) {
+            Diag.e("analyze", e); Analysis("تعذّر التحليل")
+          }
           lastMs = SystemClock.uptimeMillis() - t0
-          h.post { rawInUse = -1; onResult(r, g) }
-        }.start()
+          h.post { rawInUse = -1; smallInUse = -1; onResult(r, g) }
+        }
       }
-    } catch (e: Throwable) { busy = false }
+    } catch (e: Exception) { Diag.e("tick", e); busy = false }
     h.postDelayed(::tick, 300)
   }
 
@@ -554,14 +583,16 @@ class AssistService : Service() {
     val mode = if (prefs.calibStr != null) "manual" else if (prefs.autoCal) "auto" else "fixed"
     val info = "mode=$mode r=${"%.1f".format(r)} balls=${tr.size} shots=${scene.shots.size} aim=" +
       (if (scene.aimAngle.isNaN()) "none" else "%.2f".format(Math.toDegrees(scene.aimAngle.toDouble()))) + (if (scene.aimIsLive) " live" else " saved") +
-      " turn=" + (if (opponentTurn) "opp" else "me/unknown") + " frozen=${scene.frozen} ms=$lastMs manual=${scene.manualTarget} lock=${calLock.locked != null} rl=${"%.1f".format(rLocked)} cal=[${tableModel?.report ?: "none"}] e=${"%.3f".format(Physics.eN)}/${Physics.sampleCount} ex=${"%.3f".format(Physics.eX)}/${Physics.sampleCountX} ey=${"%.3f".format(Physics.eY)}/${Physics.sampleCountY} route=${scene.routeMode}"
+      " turn=" + (if (opponentTurn) "opp" else "me/unknown") + " frozen=${scene.frozen} ms=$lastMs manual=${scene.manualTarget} lock=${calLock.locked != null} rl=${"%.1f".format(rLocked)} cal=[${tableModel?.report ?: "none"}] e=${"%.3f".format(Physics.eN)}/${Physics.sampleCount} ex=${"%.3f".format(Physics.eX)}/${Physics.sampleCountX} ey=${"%.3f".format(Physics.eY)}/${Physics.sampleCountY} route=${scene.routeMode} err=${Diag.lastError.ifEmpty { "none" }}"
     val ts = System.currentTimeMillis()
-    Thread {
+    ioExecutor.execute {
+      val bmps = ArrayList<Bitmap>()
       try {
         val full = Bitmap.createBitmap(rs / ps, bh, Bitmap.Config.ARGB_8888)
+        bmps.add(full)
         full.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(src))
-        val rawBmp = Bitmap.createBitmap(full, 0, 0, bw, bh)
-        val dbg = rawBmp.copy(Bitmap.Config.ARGB_8888, true)
+        val rawBmp = Bitmap.createBitmap(full, 0, 0, bw, bh); bmps.add(rawBmp)
+        val dbg = rawBmp.copy(Bitmap.Config.ARGB_8888, true); bmps.add(dbg)
         val cv = Canvas(dbg)
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f }
         val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 26f; color = Color.WHITE; setShadowLayer(4f, 0f, 0f, Color.BLACK) }
@@ -586,10 +617,17 @@ class AssistService : Service() {
         cv.drawText(info, 20f, bh - 20f, tp)
         val ok1 = savePng(rawBmp, "bil_${ts}_raw.png"); val ok2 = savePng(dbg, "bil_${ts}_dbg.png")
         h.post { Toast.makeText(this, if (ok1 && ok2) "📸 حُفظت لقطتان في المعرض: Pictures/8BallAssist" else "تعذّر حفظ اللقطة", Toast.LENGTH_LONG).show() }
-      } catch (e: Throwable) {
+      } catch (e: Exception) {
+        Diag.e("captureDebug", e)
         h.post { Toast.makeText(this, "تعذّر حفظ اللقطة", Toast.LENGTH_LONG).show() }
+      } catch (e: OutOfMemoryError) {
+        Diag.e("captureDebug", e)
+        h.post { Toast.makeText(this, "الذاكرة لا تكفي لحفظ اللقطة", Toast.LENGTH_LONG).show() }
+      } finally {
+        // تحرير ذاكرة الصور الكبيرة فوراً (recycle آمن إن تكرر على الكائن نفسه)
+        bmps.forEach { it.recycle() }
       }
-    }.start()
+    }
   }
 
   private fun savePng(bmp: Bitmap, name: String): Boolean {
@@ -607,7 +645,7 @@ class AssistService : Service() {
         FileOutputStream(File(dir, name)).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         true
       }
-    } catch (e: Throwable) { false }
+    } catch (e: Exception) { Diag.e("savePng", e); false }
   }
 
   // ===== تصحيح التصويب: الفرق بين زاوية خط اللعبة والضربة المقترحة =====
@@ -716,6 +754,8 @@ class AssistService : Service() {
   override fun onDestroy() {
     running = false
     h.removeCallbacksAndMessages(null)
+    analysisExecutor.shutdownNow(); ioExecutor.shutdown()
+    raws.fill(null); smalls.fill(null); last = null; prevSmall = null; rawCur = -1; smallCur = -1
     calibView?.let { runCatching { wm.removeView(it) } }
     fixView?.let { runCatching { wm.removeView(it) } }
     pickView?.let { runCatching { wm.removeView(it) } }

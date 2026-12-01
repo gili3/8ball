@@ -109,7 +109,7 @@ class MainActivity : Activity() {
           val ok = ShotModel.load(f)
           if (!ok) f.delete()
           Toast.makeText(this, if (ok) "تم تحميل النموذج (${ShotModel.samples} ضربة) ✅" else "الملف ليس نموذجاً صالحاً", Toast.LENGTH_LONG).show()
-        } catch (e: Exception) { Toast.makeText(this, "فشل الاستيراد", Toast.LENGTH_LONG).show() }
+        } catch (e: Exception) { Diag.e("importModel", e); Toast.makeText(this, "فشل الاستيراد", Toast.LENGTH_LONG).show() }
       }
       return
     }

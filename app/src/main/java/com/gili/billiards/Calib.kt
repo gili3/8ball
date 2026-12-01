@@ -30,7 +30,7 @@ class Calib(val w: Int, val h: Int, val pk: FloatArray, val l: Float, val t: Flo
       return try {
         Calib(p[0].toInt(), p[1].toInt(), FloatArray(12) { p[2 + it].toFloat() },
           p[14].toFloat(), p[15].toFloat(), p[16].toFloat(), p[17].toFloat())
-      } catch (e: Exception) { null }
+      } catch (e: Exception) { Diag.e("Calib.decode", e); null }
     }
   }
 }

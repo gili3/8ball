@@ -21,8 +21,8 @@ class ShotLog(private val ctx: Context) {
   private fun n(v: Float) = String.format(Locale.US, "%.2f", v)
   private fun n4(v: Float) = String.format(Locale.US, "%.4f", v)
 
-  fun count(): Int = try { if (file.exists()) file.useLines { it.count() } else 0 } catch (e: Exception) { 0 }
-  fun clear() { try { file.delete() } catch (e: Exception) { } }
+  fun count(): Int = try { if (file.exists()) file.useLines { it.count() } else 0 } catch (e: Exception) { Diag.e("ShotLog.count", e); 0 }
+  fun clear() { try { file.delete() } catch (e: Exception) { Diag.e("ShotLog.clear", e) } }
 
   // يُستدعى مع كل تحليل: moving = كرات تتحرك الآن، settleAt = وقت السكون المتوقع
   fun update(sc: Scene, moving: Boolean, now: Long, settleAt: Long) {
@@ -37,7 +37,7 @@ class ShotLog(private val ctx: Context) {
         return
       }
       if (sc.shots.isNotEmpty() && !sc.frozen) armed = snapshot(sc, now)
-    } catch (e: Throwable) { }
+    } catch (e: Exception) { Diag.e("ShotLog.update", e) }
   }
 
   private fun snapshot(sc: Scene, now: Long): Snap? {
@@ -123,6 +123,6 @@ class ShotLog(private val ctx: Context) {
         src.copyTo(File(dir, name), true)
       }
       true
-    } catch (e: Throwable) { false }
+    } catch (e: Exception) { Diag.e("ShotLog.export", e); false }
   }
 }

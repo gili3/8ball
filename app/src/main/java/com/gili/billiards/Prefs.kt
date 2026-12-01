@@ -12,6 +12,13 @@ class Prefs(c: Context) {
   var by: Int
     get() = sp.getInt("by", -1)
     set(v) { sp.edit().putInt("by", v).apply() }
+  // مكان الشريط السفلي (-1 = الافتراضي: أسفل الشاشة في الوسط)
+  var barX: Int
+    get() = sp.getInt("barx", -1)
+    set(v) { sp.edit().putInt("barx", v).apply() }
+  var barY: Int
+    get() = sp.getInt("bary", -1)
+    set(v) { sp.edit().putInt("bary", v).apply() }
   // مجموعتك (يدوي): 0 الكل، 1 مصمتة، 2 مخططة، 3 السوداء فقط
   var group: Int
     get() = sp.getInt("group", 0).coerceIn(0, 3)
